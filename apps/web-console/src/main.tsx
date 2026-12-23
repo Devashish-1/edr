@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useId, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
-const configuredOrigin = import.meta.env.VITE_ESP_API_ORIGIN?.trim();
 function resolveApiOrigin(value: string | undefined): string | null {
   if (!value) return "";
   try {
@@ -13,7 +12,9 @@ function resolveApiOrigin(value: string | undefined): string | null {
     return null;
   }
 }
-const apiOrigin = resolveApiOrigin(configuredOrigin);
+
+const apiOrigin = resolveApiOrigin(import.meta.env.VITE_ESP_API_ORIGIN?.trim());
+const pageSize = 25;
 
 type Endpoint = {
   endpoint_id: string;
@@ -30,7 +31,6 @@ type Endpoint = {
 type Observation = {
   endpoint_id: string;
   observation_id: string;
-  hostname: string;
   observed_at: string;
   observation_source: string;
   transport: string;
@@ -41,114 +41,244 @@ type Observation = {
   process_id: number | null;
 };
 
-function socket(address: string, port: number | null) {
-  const host = address.includes(":") ? "[" + address + "]" : address;
-  return port === null ? host : host + ":" + port;
-}
+const categories = {
+  overview: "Overview",
+  network: "Network and ports",
+  ssh: "SSH port observations",
+  events: "Windows events",
+  software: "Software inventory",
+  kernel: "Kernel events",
+  terminal: "Terminal activity",
+  usb: "USB devices",
+  files: "File transfers",
+  installs: "Installations and removals",
+  restrictions: "Restrictions",
+  keyboard: "Keyboard and input",
+} as const;
+type Category = keyof typeof categories;
 
-function Inventory() {
-  const [token, setToken] = useState("");
-  const [rows, setRows] = useState<Endpoint[] | null>(null);
-  const [observations, setObservations] = useState<Observation[] | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [viewer, setViewer] = useState<{ token: string } | null>(null);
+const unavailable: Partial<Record<Category, string>> = {
+  software: "Installed software inventory is not collected by this agent version.",
+  kernel: "Kernel-specific events are not collected. Windows events currently shows aggregate System and Application errors.",
+  terminal: "Terminal process audit events are not collected. Command contents, passwords and shell history are not shown.",
+  usb: "USB arrival and removal events are not collected. Network ports are available under Network and ports.",
+  files: "Incoming and outgoing file transfer metadata is not collected. No file contents are collected.",
+  installs: "Installation and removal events are not collected by this agent version.",
+  restrictions: "This read-only viewer does not apply restrictions. No policy enforcement events have been integrated.",
+  keyboard: "Typed text and keystrokes are not collected. Keyboard hardware events are not integrated.",
+};
 
-  function load(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (apiOrigin === null) {
-      setError("The deployed API origin must be an HTTPS origin without a path.");
-      return;
-    }
-    setViewer({ token });
-    setError("");
-    setRows(null);
-    setObservations(null);
-    setLoading(true);
-  }
+type Resource<T> = { path: string; token: string; data: T | null; error: string };
 
+function useResource<T>(token: string, path: string | null, interval = 30_000) {
+  const [resource, setResource] = useState<Resource<T> | null>(null);
+  const current = resource?.path === path && resource.token === token ? resource : null;
   useEffect(() => {
-    if (!viewer || apiOrigin === null) return;
+    if (!token || !path || apiOrigin === null) return;
+    const requestPath = path;
+    const url = apiOrigin + requestPath;
     const controller = new AbortController();
-    const options = { signal: controller.signal, headers: { Authorization: "Bearer " + viewer.token } };
     let next: number | undefined;
+    function publish(data: T | null, error = "") {
+      if (!controller.signal.aborted) setResource({ path: requestPath, token, data, error });
+    }
     async function refresh() {
       try {
-        const [inventory, network] = await Promise.all([
-          fetch(apiOrigin + "/api/v1/endpoints", { ...options, redirect: "error" }),
-          fetch(apiOrigin + "/api/v1/network-observations", { ...options, redirect: "error" }),
-        ]);
-        if (inventory.status === 401 || network.status === 401) {
-          setRows(null);
-          setObservations(null);
-          setError("Viewer token rejected.");
+        const response = await fetch(url, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]),
+          headers: { Authorization: "Bearer " + token },
+          redirect: "error",
+        });
+        if (response.status === 401) {
+          publish(null, "Viewer token rejected.");
           return;
         }
-        if (!inventory.ok || !network.ok) throw new Error("Monitoring data is unavailable.");
-        const [endpoints, observations] = await Promise.all([inventory.json(), network.json()]);
-        if (controller.signal.aborted) return;
-        setRows(endpoints);
-        setObservations(observations);
-        setError("");
-      } catch (failure) {
-        if (controller.signal.aborted) return;
-        setError(failure instanceof Error ? failure.message : "Could not refresh monitoring data.");
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!response.ok) throw new Error();
+        publish(await response.json());
+      } catch {
+        publish(null, "Could not load monitoring data. Retrying automatically.");
       }
-      next = window.setTimeout(refresh, 30_000);
+      if (!controller.signal.aborted) next = window.setTimeout(() => void refresh(), interval);
     }
     void refresh();
     return () => {
       controller.abort();
       window.clearTimeout(next);
     };
-  }, [viewer]);
+  }, [token, path, interval]);
+  return current;
+}
 
-  return <main>
-    <header><p>ESP / Fleet management</p><h1>Endpoint inventory</h1></header>
-    <form onSubmit={load}>
-      <label htmlFor="token">Read-only viewer token</label>
-      <input id="token" type="password" autoComplete="off" value={token}
-        onChange={(event) => setToken(event.target.value)} required />
-      <button disabled={loading}>{loading ? "Loading…" : "Load endpoints"}</button>
-    </form>
-    {error && <p role="alert">{error}</p>}
-    {rows?.length === 0 && <p>No enrolled endpoints in this organization.</p>}
-    {!!rows?.length && <div className="table-wrap"><table>
-      <caption>Latest enrolled endpoints (up to 100)</caption>
-      <thead><tr><th>Host / endpoint ID</th><th>Status</th><th>Agent</th><th>Last heartbeat</th><th>Windows event errors</th><th>Machine health</th></tr></thead>
-      <tbody>{rows.map((endpoint) => <tr key={endpoint.endpoint_id}>
-        <td>{endpoint.hostname}<small>{endpoint.endpoint_id}</small></td>
-        <td>{endpoint.status}</td><td>{endpoint.agent_version ?? "Not reported"}</td>
-        <td>{endpoint.last_seen ? new Date(endpoint.last_seen).toLocaleString() : "Not reported"}</td>
-        <td>{endpoint.event_log_summary ? <>
-          System: {endpoint.event_log_summary.system_critical_errors === 100 ? "100+" : endpoint.event_log_summary.system_critical_errors}
-          {" / Application: "}{endpoint.event_log_summary.application_critical_errors === 100 ? "100+" : endpoint.event_log_summary.application_critical_errors}
-          <small>Five-minute sample{endpoint.event_log_reported_at && " · " + new Date(endpoint.event_log_reported_at).toLocaleString()}</small>
-        </> : "Not reported"}</td>
-        <td>{endpoint.machine_health ? <>
-          {endpoint.machine_health.logical_processors} logical CPUs
-          <small>{(endpoint.machine_health.memory_available_bytes / 2 ** 30).toFixed(1)} / {(endpoint.machine_health.memory_total_bytes / 2 ** 30).toFixed(1)} GiB available</small>
-          <small>Uptime: {Math.floor(endpoint.machine_health.uptime_seconds / 60).toLocaleString()} min
-            {endpoint.machine_health_reported_at && " · " + new Date(endpoint.machine_health_reported_at).toLocaleString()}</small>
-        </> : "Not reported"}</td>
-      </tr>)}</tbody>
-    </table></div>}
-    {observations !== null && <section>
-      <h2>Network observations</h2>
-      {observations.length === 0 ? <p>No network metadata has been reported.</p> :
+function date(value: string | null) {
+  return value ? new Date(value).toLocaleString() : "Not reported";
+}
+
+function socket(address: string, port: number | null) {
+  const host = address.includes(":") ? "[" + address + "]" : address;
+  return port === null ? host : host + ":" + port;
+}
+
+function TokenForm({ onSubmit }: { onSubmit: (token: string) => void }) {
+  const [token, setToken] = useState("");
+  const [revealed, setRevealed] = useState(false);
+  const [notice, setNotice] = useState("");
+  async function paste() {
+    try {
+      const value = (await navigator.clipboard.readText()).trim();
+      if (!value) { setNotice("Clipboard is empty."); return; }
+      setToken(value);
+      setNotice("Token pasted.");
+    } catch { setNotice("Clipboard access unavailable. Use Ctrl+V in the token field."); }
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(token.trim());
+      setNotice("Token copied. Anyone with it can read this organization's telemetry.");
+    } catch { setNotice("Clipboard access unavailable. Select the token and use Ctrl+C."); }
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!token.trim()) return;
+    if (apiOrigin === null) { setNotice("The management API must use a valid HTTPS origin."); return; }
+    setRevealed(false);
+    onSubmit(token.trim());
+  }
+  return <form className="token-form" onSubmit={submit}>
+    <label htmlFor="viewer-token">Read-only viewer token</label>
+    <div className="token-controls">
+      <div className="token-input">
+        <input id="viewer-token" type={revealed ? "text" : "password"} autoComplete="off" spellCheck={false}
+          value={token} onChange={(event) => setToken(event.target.value)} required />
+        <button className="eye" type="button" aria-label={revealed ? "Hide token" : "Show token"} aria-controls="viewer-token"
+          onClick={() => setRevealed(!revealed)} title={revealed ? "Hide token" : "Show token"}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+            {revealed && <path d="m4 4 16 16"/>}
+          </svg>
+        </button>
+      </div>
+      <button className="secondary" type="button" onClick={() => void paste()}>Paste</button>
+      <button className="secondary" type="button" disabled={!token.trim()} onClick={() => void copy()}>Copy</button>
+      <button type="submit">Load endpoints</button>
+    </div>
+    <small role="status">{notice}</small>
+  </form>;
+}
+
+function Pager({ page, onChange, hasNext }: { page: number; onChange: (page: number) => void; hasNext: boolean }) {
+  return <div className="pager">
+    <button type="button" className="secondary" disabled={page === 0} onClick={() => onChange(page - 1)}>Previous</button>
+    <span>Page {page + 1}</span>
+    <button type="button" className="secondary" disabled={!hasNext} onClick={() => onChange(page + 1)}>Next</button>
+  </div>;
+}
+
+function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoint; ssh: boolean }) {
+  const [page, setPage] = useState(0);
+  const query = new URLSearchParams({ endpoint_id: endpoint.endpoint_id, limit: String(pageSize + 1), offset: String(page * pageSize) });
+  if (ssh) query.set("tcp_port", "22");
+  const result = useResource<Observation[]>(token, "/api/v1/network-observations?" + query, page === 0 ? 30_000 : 900_000);
+  const rows = result?.data?.filter((row) => row.endpoint_id === endpoint.endpoint_id && (!ssh ||
+    (row.transport === "tcp" && (row.local_port === 22 || row.remote_port === 22))));
+  return <>
+    <p className="muted">{ssh ? "TCP port 22 observations only. A port match does not verify SSH authentication, user, or session contents." :
+      "Sampled socket metadata. This is not packet capture and does not include every connection."}</p>
+    {!result ? <p role="status">Loading observations…</p> : result.error ? <p role="alert">{result.error}</p> :
+      !rows?.length ? <p>No matching observations for this device.</p> :
         <div className="table-wrap"><table>
-          <caption>Latest 100 observations. Socket snapshots do not show every connection.</caption>
-          <thead><tr><th>Host</th><th>Source</th><th>Protocol</th><th>Local</th><th>Remote</th><th>PID</th><th>Observed</th></tr></thead>
-          <tbody>{observations.map((row) => <tr key={row.endpoint_id + row.observation_id}>
-            <td>{row.hostname}</td><td>{row.observation_source === "socket_snapshot" ? "Socket snapshot" : "OS event"}</td>
-            <td>{row.transport.toUpperCase()}</td><td>{socket(row.local_address, row.local_port)}</td>
-            <td>{row.remote_address === null ? "Not reported" : socket(row.remote_address, row.remote_port)}</td>
-            <td>{row.process_id ?? "Not reported"}</td><td>{new Date(row.observed_at).toLocaleString()}</td>
+          <thead><tr><th>Observed</th><th>Protocol</th><th>Local</th><th>Remote</th><th>PID</th><th>Source</th></tr></thead>
+          <tbody>{rows.slice(0, pageSize).map((row) => <tr key={row.observation_id}>
+            <td>{date(row.observed_at)}</td><td>{row.transport.toUpperCase()}</td>
+            <td>{socket(row.local_address, row.local_port)}</td>
+            <td>{row.remote_address ? socket(row.remote_address, row.remote_port) : "Not reported"}</td>
+            <td>{row.process_id ?? "—"}</td><td>{row.observation_source === "socket_snapshot" ? "Socket sample" : "OS event"}</td>
           </tr>)}</tbody>
         </table></div>}
-    </section>}
+    <Pager page={page} onChange={setPage} hasNext={(rows?.length ?? 0) > pageSize} />
+  </>;
+}
+
+function Detail({ token, endpoint }: { token: string; endpoint: Endpoint }) {
+  const [category, setCategory] = useState<Category>("overview");
+  const id = useId();
+  let content: ReactNode;
+  if (category === "overview") {
+    const health = endpoint.machine_health;
+    content = <dl className="metrics">
+      <div><dt>Last heartbeat</dt><dd>{date(endpoint.last_seen)}</dd></div>
+      <div><dt>Agent version</dt><dd>{endpoint.agent_version ?? "Not reported"}</dd></div>
+      <div><dt>Logical CPUs</dt><dd>{health?.logical_processors ?? "Not reported"}</dd></div>
+      <div><dt>Available memory</dt><dd>{health ? `${(health.memory_available_bytes / 2 ** 30).toFixed(1)} / ${(health.memory_total_bytes / 2 ** 30).toFixed(1)} GiB` : "Not reported"}</dd></div>
+      <div><dt>Uptime</dt><dd>{health ? `${Math.floor(health.uptime_seconds / 60).toLocaleString()} min` : "Not reported"}</dd></div>
+      <div><dt>Health reported</dt><dd>{date(endpoint.machine_health_reported_at)}</dd></div>
+    </dl>;
+  } else if (category === "events") {
+    const summary = endpoint.event_log_summary;
+    const bounded = (count: number) => count === 100 ? "100+" : count;
+    content = summary ? <><p className="muted">Five-minute sample of critical and error counts, reported {date(endpoint.event_log_reported_at)}. Individual event messages are not collected.</p>
+      <dl className="metrics"><div><dt>System</dt><dd>{bounded(summary.system_critical_errors)}</dd></div>
+        <div><dt>Application</dt><dd>{bounded(summary.application_critical_errors)}</dd></div></dl></> : <p>No Windows event summary received.</p>;
+  } else if (category === "network" || category === "ssh") {
+    content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
+  } else {
+    content = <p className="muted">{unavailable[category]}</p>;
+  }
+  return <section className="detail panel">
+    <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
+    <label className="category-label" htmlFor={id}>Log category</label>
+    <select id={id} value={category} onChange={(e) => setCategory(e.target.value as Category)}>
+      {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}{unavailable[value as Category] ? " — unavailable" : ""}</option>)}
+    </select>
+    <h3>{categories[category]}</h3>
+    {content}
+  </section>;
+}
+
+function Fleet({ token }: { token: string }) {
+  const [draft, setDraft] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const query = new URLSearchParams({ q: search, limit: String(pageSize + 1), offset: String(page * pageSize) });
+  const result = useResource<Endpoint[]>(token, "/api/v1/endpoints?" + query);
+  const items = result?.data;
+  const visible = items?.slice(0, pageSize);
+  const device = visible?.find((item) => item.endpoint_id === selected) ?? visible?.[0];
+  function searchDevices(event: FormEvent) {
+    event.preventDefault();
+    setSearch(draft.trim());
+    setPage(0);
+    setSelected(null);
+  }
+  return <div className="fleet">
+    <aside className="panel devices">
+      <h2>Devices</h2>
+      <form className="search" onSubmit={searchDevices}>
+        <label htmlFor="device-search">Find a device</label>
+        <div><input id="device-search" type="search" maxLength={253} placeholder="Hostname or endpoint ID" value={draft}
+          onChange={(event) => setDraft(event.target.value)} /><button type="submit">Search</button></div>
+      </form>
+      {!result && <p role="status">Loading devices…</p>}
+      {result?.error && <p role="alert">{result.error}</p>}
+      {visible?.length === 0 && <p>No matching devices.</p>}
+      <ul className="device-list">{visible?.map((item) => <li key={item.endpoint_id}>
+        <button type="button" className="device" aria-pressed={device?.endpoint_id === item.endpoint_id} onClick={() => setSelected(item.endpoint_id)}>
+          <span><strong>{item.hostname}</strong><small className="identifier">{item.endpoint_id}</small></span>
+          <span className={"status " + item.status}>{item.status}</span>
+        </button>
+      </li>)}</ul>
+      <Pager page={page} onChange={(next) => { setPage(next); setSelected(null); }} hasNext={(items?.length ?? 0) > pageSize} />
+    </aside>
+    {device && <Detail key={device.endpoint_id} token={token} endpoint={device} />}
+  </div>;
+}
+
+function Inventory() {
+  const [viewer, setViewer] = useState<{ token: string; revision: number } | null>(null);
+  return <main>
+    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1></header>
+    <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))} />
+    {viewer && <Fleet key={viewer.revision} token={viewer.token} />}
   </main>;
 }
 

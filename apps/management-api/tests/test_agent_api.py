@@ -66,9 +66,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         auth = {"Authorization": "Bearer " + enrolled.json()["credential"]}
         assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth).status_code == 204
         assert client.get("/api/v1/endpoints", headers=auth).status_code == 401
-        visible = client.get("/api/v1/endpoints", headers={"Authorization": "Bearer " + viewer})
+        viewer_headers = {"Authorization": "Bearer " + viewer}
+        visible = client.get("/api/v1/endpoints", headers=viewer_headers)
         assert visible.status_code == 200
         assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
+        assert len(client.get("/api/v1/endpoints?q=TEST-HOST&limit=1", headers=viewer_headers).json()) == 1
+        assert client.get("/api/v1/endpoints?q=missing", headers=viewer_headers).json() == []
+        assert client.get("/api/v1/endpoints?offset=1", headers=viewer_headers).json() == []
+        assert client.get("/api/v1/endpoints?limit=101", headers=viewer_headers).status_code == 422
         network_url = "/api/v1/agent/network-observations"
         observation = {
             "observation_id": str(uuid4()),
@@ -85,9 +90,29 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert client.post(network_url, json=observation, headers=auth).status_code == 204
         assert client.post(network_url, json={**observation, "local_port": 444}, headers=auth).status_code == 409
         assert client.get("/api/v1/network-observations", headers=auth).status_code == 401
-        listing = client.get("/api/v1/network-observations", headers={"Authorization": "Bearer " + viewer})
+        listing = client.get("/api/v1/network-observations", headers=viewer_headers)
         assert listing.status_code == 200
         assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")]
+        device = enrolled.json()["endpoint_id"]
+        filtered = client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=443", headers=viewer_headers)
+        assert [row["endpoint_id"] for row in filtered.json()] == [device]
+        assert client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=22", headers=viewer_headers).json() == []
+        assert client.get(f"/api/v1/network-observations?endpoint_id={uuid4()}", headers=viewer_headers).json() == []
+        foreign_tenant, foreign_device = uuid4(), uuid4()
+        with engine.begin() as db:
+            db.execute(text("INSERT INTO organizations (id, name) VALUES (:id, 'Other test tenant')"), {"id": foreign_tenant})
+            db.execute(text("""
+                INSERT INTO endpoints (organization_id, id, installation_id, hostname)
+                VALUES (:tenant, :device, :installation, 'foreign-host')
+            """), {"tenant": foreign_tenant, "device": foreign_device, "installation": uuid4()})
+            db.execute(text("""
+                INSERT INTO network_connection_observations (
+                    organization_id, endpoint_id, observation_id, observed_at,
+                    observation_source, transport, local_address, local_port
+                ) VALUES (:tenant, :device, :observation, now(), 'socket_snapshot', 'tcp', '192.0.2.1', 22)
+            """), {"tenant": foreign_tenant, "device": foreign_device, "observation": uuid4()})
+        assert client.get("/api/v1/endpoints?q=foreign-host", headers=viewer_headers).json() == []
+        assert client.get(f"/api/v1/network-observations?endpoint_id={foreign_device}", headers=viewer_headers).json() == []
         with engine.begin() as db:
             row = db.execute(text("""
                 SELECT endpoint_id, agent_version FROM endpoint_heartbeats WHERE organization_id = :tenant

@@ -6,7 +6,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -234,6 +234,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
     def endpoints(
         response: Response,
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+        q: Annotated[str, Query(max_length=253)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ):
         tenant = require_viewer(auth)
         response.headers["Cache-Control"] = "no-store"
@@ -256,14 +259,20 @@ def create_app(database_url: str | None = None) -> FastAPI:
                  AND health.event_id = '00000000-0000-0000-0000-000000000001'::uuid
                  AND health.event_type = 'windows_machine_health'
                 WHERE e.organization_id = :tenant
+                  AND (:search = '' OR strpos(lower(e.hostname), :search) > 0
+                                      OR strpos(e.id::text, :search) > 0)
                 ORDER BY e.enrolled_at DESC, e.id
-                LIMIT 100
-            """), {"tenant": tenant}).mappings()]
+                LIMIT :limit OFFSET :offset
+            """), {"tenant": tenant, "search": q.strip().lower(), "limit": limit, "offset": offset}).mappings()]
 
     @app.get("/api/v1/network-observations")
     def list_network_observations(
         response: Response,
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+        endpoint_id: UUID | None = None,
+        tcp_port: Annotated[int | None, Query(ge=1, le=65535)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ):
         tenant = require_viewer(auth)
         response.headers["Cache-Control"] = "no-store"
@@ -275,9 +284,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 FROM public.network_connection_observations n
                 JOIN public.endpoints e ON (e.organization_id, e.id) = (n.organization_id, n.endpoint_id)
                 WHERE n.organization_id = :tenant
+                  AND (CAST(:endpoint_id AS uuid) IS NULL OR n.endpoint_id = :endpoint_id)
+                  AND (CAST(:tcp_port AS integer) IS NULL
+                       OR (n.transport = 'tcp' AND (n.local_port = :tcp_port OR n.remote_port = :tcp_port)))
                 ORDER BY n.observed_at DESC, n.endpoint_id, n.observation_id
-                LIMIT 100
-            """), {"tenant": tenant}).mappings()]
+                LIMIT :limit OFFSET :offset
+            """), {
+                "tenant": tenant, "endpoint_id": endpoint_id, "tcp_port": tcp_port,
+                "limit": limit, "offset": offset,
+            }).mappings()]
 
     console_dir = os.environ.get("ESP_CONSOLE_DIR")
     if console_dir:
