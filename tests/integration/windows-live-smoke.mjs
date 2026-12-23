@@ -87,7 +87,17 @@ try {
   if (!observations.every((row) => row.endpoint_id === endpoint.endpoint_id && row.observation_source === "socket_snapshot")) {
     throw new Error("Network observations were not linked to the enrolled endpoint");
   }
+  const snapshot = await until(async () => {
+    const response = await fetch(new URL("api/v1/endpoints/" + endpoint.endpoint_id + "/audit", origin), { headers });
+    if (!response.ok) throw new Error("Audit read endpoint failed");
+    return await response.json();
+  }, "Windows inventory and audit snapshot");
+  if (!snapshot.audit.software?.length || snapshot.audit.sources.length !== 8) {
+    throw new Error("Windows software inventory or audit source status was absent");
+  }
   console.log(`PASS: real Windows agent reported ${observations.length} socket observations, event counts, and machine health to the API serving the dashboard`);
+  console.log(`PASS: Windows audit reported ${snapshot.audit.software.length} registry applications and ${snapshot.audit.sources.length} source statuses`);
+  console.log("Source coverage:", snapshot.audit.sources.map((row) => row.source + "=" + row.state).join(", "));
 } finally {
   for (const child of children.reverse()) {
     if (child.exitCode === null && child.pid) {

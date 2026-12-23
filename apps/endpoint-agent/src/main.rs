@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{env, error::Error, io, process::ExitCode, time::Duration};
 use uuid::Uuid;
 
+mod audit;
 mod eventlog;
 mod health;
 mod network;
@@ -29,6 +30,8 @@ struct Heartbeat {
     event_log_summary: Option<eventlog::EventLogSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine_health: Option<health::MachineHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_audit: Option<audit::MachineAudit>,
 }
 
 fn server_url(value: &str) -> Result<Url, Box<dyn Error>> {
@@ -115,6 +118,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             agent_version: env!("CARGO_PKG_VERSION"),
             event_log_summary: None,
             machine_health: None,
+            machine_audit: None,
         })
         .send()?;
     if heartbeat.status() != StatusCode::NO_CONTENT {
@@ -157,6 +161,7 @@ fn monitor(
                 agent_version: env!("CARGO_PKG_VERSION"),
                 event_log_summary,
                 machine_health: health::collect().ok(),
+                machine_audit: audit::collect(),
             })
             .send()
         {

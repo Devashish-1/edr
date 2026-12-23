@@ -1,0 +1,248 @@
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct Software {
+    name: String,
+    version: String,
+}
+
+#[derive(Serialize)]
+pub struct AuditSource {
+    source: &'static str,
+    state: &'static str,
+    count: Option<u32>,
+    recent: Vec<crate::eventlog::AuditEvent>,
+}
+
+#[derive(Serialize)]
+pub struct MachineAudit {
+    software: Option<Vec<Software>>,
+    software_truncated: bool,
+    keyboard_devices: Option<u32>,
+    usb_device_nodes: Option<u32>,
+    sources: Vec<AuditSource>,
+}
+
+#[cfg(windows)]
+mod native {
+    use super::{AuditSource, MachineAudit, Software};
+    use crate::eventlog;
+    use std::{collections::BTreeSet, mem::size_of, ptr::null_mut};
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_GETIDLIST_FILTER_ENUMERATOR,
+        CM_GETIDLIST_FILTER_PRESENT, CR_BUFFER_SMALL, CR_SUCCESS,
+    };
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputDeviceList, RAWINPUTDEVICELIST, RIM_TYPEKEYBOARD,
+    };
+    use winreg::{
+        enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
+        RegKey,
+    };
+
+    const WINDOW_MS: u32 = 3_600_000;
+    const SOFTWARE_LIMIT: usize = 256;
+
+    // Only Windows System fields are used. No payload, script, file path, or user name is rendered.
+    const SOURCES: &[(&str, &str, &str)] = &[
+        ("kernel", "System", "Provider[@Name='Microsoft-Windows-Kernel-Power' or @Name='Microsoft-Windows-Kernel-Boot' or @Name='Microsoft-Windows-Kernel-General']"),
+        ("terminal", "Windows PowerShell", "EventID=400 or EventID=403"),
+        ("usb", "Microsoft-Windows-USB-USBHUB3/Operational", "EventID >= 0"),
+        ("file_shares", "Security", "EventID=5145"),
+        ("install", "Application", "Provider[@Name='MsiInstaller'] and EventID=11707"),
+        ("remove", "Application", "Provider[@Name='MsiInstaller'] and EventID=11724"),
+        ("applocker", "Microsoft-Windows-AppLocker/EXE and DLL", "EventID=8004"),
+        ("code_integrity", "Microsoft-Windows-CodeIntegrity/Operational", "EventID=3077"),
+    ];
+
+    fn source(name: &'static str, channel: &str, predicate: &str) -> AuditSource {
+        let query = format!(
+            "*[System[({predicate}) and TimeCreated[timediff(@SystemTime) <= {WINDOW_MS}]]]"
+        );
+        let answer = match eventlog::enabled(channel) {
+            Ok(false) => {
+                return AuditSource {
+                    source: name,
+                    state: "disabled",
+                    count: None,
+                    recent: Vec::new(),
+                }
+            }
+            Ok(true) => eventlog::audit(channel, &query),
+            Err(error) => Err(error),
+        };
+        let (state, count, recent) = match answer {
+            Ok((count, recent)) => ("available", Some(count), recent),
+            Err(error) if error.raw_os_error() == Some(5) => ("access_denied", None, Vec::new()),
+            Err(error) if error.raw_os_error() == Some(15007) => ("missing", None, Vec::new()),
+            Err(_) => ("unavailable", None, Vec::new()),
+        };
+        AuditSource {
+            source: name,
+            state,
+            count,
+            recent,
+        }
+    }
+
+    fn clean(value: String, length: usize) -> String {
+        value
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(length)
+            .collect()
+    }
+
+    fn software() -> (Option<Vec<Software>>, bool) {
+        let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let mut entries = BTreeSet::new();
+        let (mut available, mut truncated) = (false, false);
+        for access in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let Ok(key) = root.open_subkey_with_flags(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                KEY_READ | access,
+            ) else {
+                continue;
+            };
+            available = true;
+            for (index, name) in key.enum_keys().enumerate() {
+                if index >= 4096 {
+                    truncated = true;
+                    break;
+                }
+                let Ok(name) = name else { continue };
+                let Ok(program) = key.open_subkey_with_flags(name, KEY_READ | access) else {
+                    continue;
+                };
+                let Ok(name) = program.get_value::<String, _>("DisplayName") else {
+                    continue;
+                };
+                let name = clean(name, 160);
+                if name.is_empty() {
+                    continue;
+                }
+                let version = clean(
+                    program
+                        .get_value::<String, _>("DisplayVersion")
+                        .unwrap_or_default(),
+                    64,
+                );
+                entries.insert((name, version));
+            }
+        }
+        truncated |= entries.len() > SOFTWARE_LIMIT;
+        (
+            available.then(|| {
+                entries
+                    .into_iter()
+                    .take(SOFTWARE_LIMIT)
+                    .map(|(name, version)| Software { name, version })
+                    .collect()
+            }),
+            truncated,
+        )
+    }
+
+    fn keyboard_devices() -> Option<u32> {
+        let element_size = size_of::<RAWINPUTDEVICELIST>() as u32;
+        for _ in 0..3 {
+            let mut capacity = 0;
+            if unsafe { GetRawInputDeviceList(null_mut(), &mut capacity, element_size) } == u32::MAX
+                || capacity > 2048
+            {
+                return None;
+            }
+            if capacity == 0 {
+                return Some(0);
+            }
+            let mut devices: Vec<RAWINPUTDEVICELIST> =
+                vec![unsafe { std::mem::zeroed() }; capacity as usize];
+            let written =
+                unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut capacity, element_size) };
+            if written != u32::MAX && written as usize <= devices.len() {
+                return Some(
+                    devices[..written as usize]
+                        .iter()
+                        .filter(|device| device.dwType == RIM_TYPEKEYBOARD)
+                        .count() as u32,
+                );
+            }
+        }
+        None
+    }
+
+    fn usb_device_nodes() -> Option<u32> {
+        let usb = [b'U' as u16, b'S' as u16, b'B' as u16, 0];
+        let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+        for _ in 0..3 {
+            let mut required = 0;
+            // The filter is a terminated device enumerator name, not an instance identity.
+            if unsafe { CM_Get_Device_ID_List_SizeW(&mut required, usb.as_ptr(), flags) }
+                != CR_SUCCESS
+                || !(1..=262_144).contains(&required)
+            {
+                return None;
+            }
+            let mut buffer = vec![0u16; required as usize];
+            let result = unsafe {
+                CM_Get_Device_ID_ListW(usb.as_ptr(), buffer.as_mut_ptr(), required, flags)
+            };
+            if result == CR_SUCCESS {
+                return Some(
+                    buffer
+                        .split(|unit| *unit == 0)
+                        .take_while(|id| !id.is_empty())
+                        .count() as u32,
+                );
+            }
+            if result != CR_BUFFER_SMALL {
+                return None;
+            }
+        }
+        None
+    }
+
+    pub fn collect() -> MachineAudit {
+        let (software, software_truncated) = software();
+        MachineAudit {
+            software,
+            software_truncated,
+            keyboard_devices: keyboard_devices(),
+            usb_device_nodes: usb_device_nodes(),
+            sources: SOURCES
+                .iter()
+                .map(|&(name, channel, predicate)| source(name, channel, predicate))
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn reads_bounded_windows_sources_without_input_or_payload_capture() {
+        let audit = collect();
+        assert_eq!(audit.sources.len(), 8);
+        assert!(audit
+            .software
+            .as_ref()
+            .is_none_or(|apps| apps.len() <= SOFTWARE_LIMIT));
+        assert!(audit
+            .sources
+            .iter()
+            .all(|source| source.count.is_none_or(|count| count <= 100)));
+        assert!(audit
+            .sources
+            .iter()
+            .any(|source| source.state == "available"));
+    }
+}
+
+#[cfg(windows)]
+pub fn collect() -> Option<MachineAudit> {
+    Some(native::collect())
+}
+
+#[cfg(not(windows))]
+pub fn collect() -> Option<MachineAudit> {
+    None
+}
