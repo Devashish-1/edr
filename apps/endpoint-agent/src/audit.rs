@@ -69,6 +69,11 @@ mod native {
                 }
             }
             Ok(true) => eventlog::audit(channel, &query),
+            // A Security channel reader need not have access to its configuration.
+            // Let the event query itself enforce the service's read permission.
+            Err(error) if name == "file_shares" && error.raw_os_error() == Some(5) => {
+                eventlog::audit(channel, &query)
+            }
             Err(error) => Err(error),
         };
         let (state, count, recent) = match answer {
