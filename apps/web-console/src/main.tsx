@@ -28,6 +28,19 @@ type Endpoint = {
   machine_health_reported_at: string | null;
 };
 
+type AuditSnapshot = {
+  audit: {
+    software: { name: string; version: string }[] | null;
+    software_truncated: boolean;
+    keyboard_devices: number | null;
+    usb_device_nodes: number | null;
+    sources: AuditSource[];
+  };
+  reported_at: string;
+};
+
+type AuditSource = { source: string; state: string; count: number | null; recent: { event_id: number; occurred_at: number }[] };
+
 type Observation = {
   endpoint_id: string;
   observation_id: string;
@@ -50,22 +63,27 @@ const categories = {
   kernel: "Kernel events",
   terminal: "Terminal activity",
   usb: "USB devices",
-  files: "File transfers",
+  files: "File share access",
   installs: "Installations and removals",
   restrictions: "Restrictions",
-  keyboard: "Keyboard and input",
+  keyboard: "Keyboard devices",
 } as const;
 type Category = keyof typeof categories;
 
-const unavailable: Partial<Record<Category, string>> = {
-  software: "Installed software inventory is not collected by this agent version.",
-  kernel: "Kernel-specific events are not collected. Windows events currently shows aggregate System and Application errors.",
-  terminal: "Terminal process audit events are not collected. Command contents, passwords and shell history are not shown.",
-  usb: "USB arrival and removal events are not collected. Network ports are available under Network and ports.",
-  files: "Incoming and outgoing file transfer metadata is not collected. No file contents are collected.",
-  installs: "Installation and removal events are not collected by this agent version.",
-  restrictions: "This read-only viewer does not apply restrictions. No policy enforcement events have been integrated.",
-  keyboard: "Typed text and keystrokes are not collected. Keyboard hardware events are not integrated.",
+const auditCategories: Partial<Record<Category, { description: string; sources: [string, string][] }>> = {
+  kernel: { description: "System events from Kernel-Power, Kernel-Boot and Kernel-General; not a kernel trace.", sources: [["kernel", "Kernel System events"]] },
+  terminal: { description: "Windows PowerShell engine lifecycle events. No command text, shell history or other terminal sessions are captured.", sources: [["terminal", "PowerShell engine starts/stops"]] },
+  usb: { description: "USB Hub3 Operational channel events; coverage requires that the Windows channel exists and is enabled.", sources: [["usb", "USB Hub3 events"]] },
+  files: { description: "Windows Security event 5145, a detailed network share access check. This is not a completed transfer or an upload/download log.", sources: [["file_shares", "Network share access checks"]] },
+  installs: { description: "Successful Windows Installer events. Non-MSI installers and historical user-specific changes are not included.", sources: [["install", "MSI installations"], ["remove", "MSI removals"]] },
+  restrictions: { description: "Existing Windows block decisions only. This dashboard does not change AppLocker or Code Integrity policy.", sources: [["applocker", "AppLocker blocked EXE/DLL"], ["code_integrity", "Code Integrity blocks"]] },
+};
+
+const auditSourceStates: Record<string, string> = {
+  disabled: "Windows channel disabled",
+  access_denied: "Service lacks read access",
+  missing: "Windows channel not present",
+  unavailable: "Windows source unavailable",
 };
 
 type Resource<T> = { path: string; token: string; data: T | null; error: string };
@@ -198,6 +216,56 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
   </>;
 }
 
+function AuditDetails({ token, endpoint, category }: { token: string; endpoint: Endpoint; category: Category }) {
+  const snapshot = useResource<AuditSnapshot>(token, "/api/v1/endpoints/" + endpoint.endpoint_id + "/audit");
+  if (!snapshot) return <p role="status">Loading Windows audit snapshot…</p>;
+  if (snapshot.error) return <p role="alert">{snapshot.error}</p>;
+  if (!snapshot.data) return <p>No audit snapshot received. This device may be running an older agent.</p>;
+  const { audit, reported_at } = snapshot.data;
+  const reported = <small>Snapshot received {date(reported_at)}</small>;
+  if (category === "software") {
+    return <><p className="muted">Machine-wide 32-bit and 64-bit uninstall registry entries. User-specific installations are not collected.</p>
+      {reported}
+      {audit.software_truncated && <p>Inventory capped at 256 entries or the registry scan limit.</p>}
+      {audit.software === null ? <p>Windows uninstall registry could not be read.</p> :
+        !audit.software.length ? <p>No registered software found.</p> :
+        <div className="table-wrap"><table>
+          <thead><tr><th>Application</th><th>Version</th></tr></thead>
+          <tbody>{audit.software.map((item) => <tr key={JSON.stringify([item.name, item.version])}>
+            <td>{item.name}</td><td>{item.version || "Not registered"}</td>
+          </tr>)}</tbody>
+        </table></div>}
+    </>;
+  }
+  if (category === "keyboard") {
+    return <><p className="muted">Hardware count visible to the agent’s Windows session. Remote Desktop keyboards, keystrokes and typed text are not captured.</p>
+      {reported}<dl className="metrics"><div><dt>Keyboard devices visible</dt><dd>{audit.keyboard_devices ?? "Unavailable"}</dd></div></dl></>;
+  }
+  const definition = auditCategories[category];
+  if (!definition) return null;
+  return <><p className="muted">{definition.description}</p>
+    {category === "usb" && <dl className="metrics"><div><dt>Present USB device nodes</dt>
+      <dd>{audit.usb_device_nodes ?? "Unavailable"}</dd></div></dl>}
+    <p>Events counted over the preceding hour, capped at 100 per source.</p>
+    {reported}
+    <dl className="metrics">{definition.sources.map(([source, label]) => {
+      const entry = audit.sources.find((candidate) => candidate.source === source);
+      return <div key={source}><dt>{label}</dt><dd>{entry?.state === "available" ?
+        (entry.count === 100 ? "100+" : entry.count) : (auditSourceStates[entry?.state ?? ""] ?? "Not reported")}</dd></div>;
+    })}</dl>
+    {definition.sources.map(([source, label]) => {
+      const recent = audit.sources.find((candidate) => candidate.source === source)?.recent;
+      return recent?.length ? <div className="table-wrap" key={source}><table>
+        <caption>{label} — latest event IDs</caption>
+        <thead><tr><th>Observed</th><th>Windows event ID</th></tr></thead>
+        <tbody>{recent.map((event, index) => <tr key={index}>
+          <td>{new Date(event.occurred_at * 1000).toLocaleString()}</td><td>{event.event_id}</td>
+        </tr>)}</tbody>
+      </table></div> : null;
+    })}
+  </>;
+}
+
 function Detail({ token, endpoint }: { token: string; endpoint: Endpoint }) {
   const [category, setCategory] = useState<Category>("overview");
   const id = useId();
@@ -221,13 +289,13 @@ function Detail({ token, endpoint }: { token: string; endpoint: Endpoint }) {
   } else if (category === "network" || category === "ssh") {
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {
-    content = <p className="muted">{unavailable[category]}</p>;
+    content = <AuditDetails token={token} category={category} endpoint={endpoint} />;
   }
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
     <label className="category-label" htmlFor={id}>Log category</label>
     <select id={id} value={category} onChange={(e) => setCategory(e.target.value as Category)}>
-      {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}{unavailable[value as Category] ? " — unavailable" : ""}</option>)}
+      {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
     <h3>{categories[category]}</h3>
     {content}

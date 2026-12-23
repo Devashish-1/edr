@@ -64,12 +64,35 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert enrolled.json()["organization_id"] == str(tenant)
         assert client.post("/api/v1/agent/enroll", json=payload).status_code == 401
         auth = {"Authorization": "Bearer " + enrolled.json()["credential"]}
-        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth).status_code == 204
+        machine_audit = {
+            "software": [{"name": "Test package", "version": "1"}],
+            "software_truncated": False,
+            "keyboard_devices": 0,
+            "usb_device_nodes": 2,
+            "sources": [
+                {"source": "kernel", "state": "available", "count": 1,
+                 "recent": [{"event_id": 41, "occurred_at": int(datetime.now(UTC).timestamp())}]},
+                {"source": "file_shares", "state": "access_denied", "count": None, "recent": []},
+            ],
+        }
+        heartbeat = {"agent_version": "1", "machine_audit": machine_audit}
+        assert client.post("/api/v1/agent/heartbeat", json=heartbeat, headers=auth).status_code == 204
+        bad_source = {"source": "file_shares", "state": "access_denied", "count": 0, "recent": []}
+        assert client.post("/api/v1/agent/heartbeat", json={
+            **heartbeat, "machine_audit": {**machine_audit, "sources": [bad_source]},
+        }, headers=auth).status_code == 422
         assert client.get("/api/v1/endpoints", headers=auth).status_code == 401
         viewer_headers = {"Authorization": "Bearer " + viewer}
         visible = client.get("/api/v1/endpoints", headers=viewer_headers)
         assert visible.status_code == 200
         assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
+        device = enrolled.json()["endpoint_id"]
+        audit_route = f"/api/v1/endpoints/{device}/audit"
+        assert client.get(audit_route, headers=auth).status_code == 401
+        snapshot = client.get(audit_route, headers=viewer_headers)
+        assert snapshot.status_code == 200
+        assert snapshot.json()["audit"] == machine_audit
+        assert client.get(f"/api/v1/endpoints/{uuid4()}/audit", headers=viewer_headers).json() is None
         assert len(client.get("/api/v1/endpoints?q=TEST-HOST&limit=1", headers=viewer_headers).json()) == 1
         assert client.get("/api/v1/endpoints?q=missing", headers=viewer_headers).json() == []
         assert client.get("/api/v1/endpoints?offset=1", headers=viewer_headers).json() == []
@@ -93,7 +116,6 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         listing = client.get("/api/v1/network-observations", headers=viewer_headers)
         assert listing.status_code == 200
         assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")]
-        device = enrolled.json()["endpoint_id"]
         filtered = client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=443", headers=viewer_headers)
         assert [row["endpoint_id"] for row in filtered.json()] == [device]
         assert client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=22", headers=viewer_headers).json() == []

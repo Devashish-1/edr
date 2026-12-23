@@ -2,7 +2,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -46,11 +46,55 @@ class MachineHealth(BaseModel):
     logical_processors: Annotated[int, Field(strict=True, ge=1, le=65535)]
 
 
+class InstalledSoftware(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, StringConstraints(min_length=1, max_length=160)]
+    version: Annotated[str, StringConstraints(max_length=64)]
+
+
+class WindowsAuditEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: Annotated[int, Field(strict=True, ge=0, le=65535)]
+    occurred_at: Annotated[int, Field(strict=True, ge=0, le=253402300799)]
+
+
+class AuditSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["kernel", "terminal", "usb", "file_shares", "install", "remove", "applocker", "code_integrity"]
+    state: Literal["available", "disabled", "access_denied", "missing", "unavailable"]
+    count: Annotated[int, Field(strict=True, ge=0, le=100)] | None
+    recent: Annotated[list[WindowsAuditEvent], Field(max_length=8)]
+
+    @model_validator(mode="after")
+    def validate_count(self):
+        if (self.state == "available") != (self.count is not None):
+            raise ValueError("Only an available source can supply a count")
+        if len(self.recent) > (self.count or 0):
+            raise ValueError("The sample cannot exceed the source count")
+        return self
+
+
+class MachineAudit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    software: Annotated[list[InstalledSoftware], Field(max_length=256)] | None
+    software_truncated: bool
+    keyboard_devices: Annotated[int, Field(strict=True, ge=0, le=2048)] | None
+    usb_device_nodes: Annotated[int, Field(strict=True, ge=0, le=131072)] | None
+    sources: Annotated[list[AuditSource], Field(max_length=8)]
+
+    @model_validator(mode="after")
+    def validate_sources(self):
+        if len({row.source for row in self.sources}) != len(self.sources):
+            raise ValueError("Each Windows audit source must be unique")
+        return self
+
+
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_version: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     event_log_summary: EventLogSummary | None = None
     machine_health: MachineHealth | None = None
+    machine_audit: MachineAudit | None = None
 
 
 class EndpointSummary(BaseModel):
@@ -63,6 +107,11 @@ class EndpointSummary(BaseModel):
     event_log_reported_at: datetime | None
     machine_health: MachineHealth | None
     machine_health_reported_at: datetime | None
+
+
+class MachineAuditSnapshot(BaseModel):
+    audit: MachineAudit
+    reported_at: datetime
 
 
 def credential_digest(value: str) -> bytes:
@@ -194,6 +243,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
             for event_type, summary in (
                 ("windows_event_log_summary", payload.event_log_summary),
                 ("windows_machine_health", payload.machine_health),
+                ("windows_machine_audit", payload.machine_audit),
             ):
                 if summary is None:
                     continue
@@ -205,6 +255,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     )
                     SELECT organization_id, endpoint_id,
                            CASE WHEN :kind = 'windows_event_log_summary' THEN endpoint_id
+                                WHEN :kind = 'windows_machine_audit' THEN '00000000-0000-0000-0000-000000000002'::uuid
                                 ELSE '00000000-0000-0000-0000-000000000001'::uuid END,
                            :kind, clock_timestamp(), CAST(:summary AS jsonb)
                     FROM public.endpoint_credentials WHERE credential_digest = :credential
@@ -264,6 +315,24 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 ORDER BY e.enrolled_at DESC, e.id
                 LIMIT :limit OFFSET :offset
             """), {"tenant": tenant, "search": q.strip().lower(), "limit": limit, "offset": offset}).mappings()]
+
+    @app.get("/api/v1/endpoints/{endpoint_id}/audit", response_model=MachineAuditSnapshot | None)
+    def endpoint_audit(
+        endpoint_id: UUID,
+        response: Response,
+        auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ):
+        tenant = require_viewer(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            entry = connection.execute(text("""
+                SELECT payload AS audit, received_at AS reported_at
+                FROM public.endpoint_events
+                WHERE organization_id = :tenant AND endpoint_id = :endpoint
+                  AND event_id = '00000000-0000-0000-0000-000000000002'::uuid
+                  AND event_type = 'windows_machine_audit'
+            """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
+        return dict(entry) if entry else None
 
     @app.get("/api/v1/network-observations")
     def list_network_observations(
