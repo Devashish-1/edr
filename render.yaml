@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: esp-management-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/live
+    envVars:
+      - key: ESP_DATABASE_URL
+        sync: false
+      - key: ESP_VIEWER_ORGANIZATION_ID
+        sync: false
+      - key: ESP_VIEWER_TOKEN
+        sync: false
+      - key: ESP_FRONTEND_ORIGIN
+        sync: false

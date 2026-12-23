@@ -1,0 +1,102 @@
+import os
+from datetime import UTC, datetime
+from secrets import token_urlsafe
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+from app.main import create_app, credential_digest
+
+
+def test_health_without_database(monkeypatch):
+    monkeypatch.delenv("ESP_DATABASE_URL", raising=False)
+    with TestClient(create_app()) as client:
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 503
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}).status_code == 401
+
+
+def test_cross_origin_viewer_preflight(monkeypatch):
+    origin = "https://esp-test.vercel.app"
+    monkeypatch.setenv("ESP_FRONTEND_ORIGIN", origin)
+    with TestClient(create_app()) as client:
+        headers = {
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        }
+        accepted = client.options("/api/v1/endpoints", headers=headers)
+        assert accepted.status_code == 200
+        assert accepted.headers["access-control-allow-origin"] == origin
+        rejected = client.options("/api/v1/endpoints", headers={**headers, "Origin": "https://other.example"})
+        assert rejected.status_code == 400
+        assert "access-control-allow-origin" not in rejected.headers
+
+
+def test_enrollment_heartbeat_and_revocation(monkeypatch):
+    url = os.environ.get("ESP_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set ESP_TEST_DATABASE_URL to a disposable migrated database")
+    token = token_urlsafe(32)
+    tenant, group, installation = uuid4(), uuid4(), uuid4()
+    viewer = token_urlsafe(32)
+    monkeypatch.setenv("ESP_VIEWER_TOKEN", viewer)
+    monkeypatch.setenv("ESP_VIEWER_ORGANIZATION_ID", str(tenant))
+    engine = create_engine(url, hide_parameters=True)
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO organizations (id, name) VALUES (:tenant, 'API test')"), {"tenant": tenant})
+        db.execute(text("""
+            INSERT INTO endpoint_groups (organization_id, id, name) VALUES (:tenant, :group, 'Test')
+        """), {"tenant": tenant, "group": group})
+        db.execute(text("""
+            INSERT INTO enrollment_tokens (organization_id, group_id, token_digest, expires_at)
+            VALUES (:tenant, :group, :digest, now() + interval '10 minutes')
+        """), {"tenant": tenant, "group": group, "digest": credential_digest(token)})
+    engine.dispose()
+    with TestClient(create_app(url)) as client:
+        assert client.get("/health/ready").status_code == 200
+        payload = {"installation_id": str(installation), "hostname": "test-host", "token": token}
+        enrolled = client.post("/api/v1/agent/enroll", json=payload)
+        assert enrolled.status_code == 201, enrolled.text
+        assert enrolled.headers["cache-control"] == "no-store"
+        assert enrolled.json()["organization_id"] == str(tenant)
+        assert client.post("/api/v1/agent/enroll", json=payload).status_code == 401
+        auth = {"Authorization": "Bearer " + enrolled.json()["credential"]}
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth).status_code == 204
+        assert client.get("/api/v1/endpoints", headers=auth).status_code == 401
+        visible = client.get("/api/v1/endpoints", headers={"Authorization": "Bearer " + viewer})
+        assert visible.status_code == 200
+        assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
+        network_url = "/api/v1/agent/network-observations"
+        observation = {
+            "observation_id": str(uuid4()),
+            "observed_at": int(datetime.now(UTC).timestamp()),
+            "observation_source": "socket_snapshot",
+            "transport": "tcp",
+            "local_address": "2001:db8::1",
+            "local_port": 443,
+        }
+        assert client.post(network_url, json=observation).status_code == 401
+        assert client.post(network_url, json={**observation, "remote_port": 443}, headers=auth).status_code == 422
+        assert client.post(network_url, json={**observation, "organization_id": str(tenant)}, headers=auth).status_code == 422
+        assert client.post(network_url, json=observation, headers=auth).status_code == 201
+        assert client.post(network_url, json=observation, headers=auth).status_code == 204
+        assert client.post(network_url, json={**observation, "local_port": 444}, headers=auth).status_code == 409
+        assert client.get("/api/v1/network-observations", headers=auth).status_code == 401
+        listing = client.get("/api/v1/network-observations", headers={"Authorization": "Bearer " + viewer})
+        assert listing.status_code == 200
+        assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")]
+        with engine.begin() as db:
+            row = db.execute(text("""
+                SELECT endpoint_id, agent_version FROM endpoint_heartbeats WHERE organization_id = :tenant
+            """), {"tenant": tenant}).one()
+            assert str(row.endpoint_id) == enrolled.json()["endpoint_id"]
+            assert row.agent_version == "1"
+            db.execute(text("""
+                UPDATE endpoints SET revoked_at = now() WHERE organization_id = :tenant
+            """), {"tenant": tenant})
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "2"}, headers=auth).status_code == 401
+        assert client.post(network_url, json=observation, headers=auth).status_code == 401
+    engine.dispose()

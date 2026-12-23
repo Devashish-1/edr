@@ -1,0 +1,9 @@
+.git
+.venv
+**/node_modules
+**/dist
+**/target
+**/__pycache__
+**/.pytest_cache
+.env
+artifacts

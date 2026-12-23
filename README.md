@@ -1,0 +1,45 @@
+# ESP development integration
+
+This repository currently implements development enrollment, heartbeat and read-only inventory. It is not an installable Windows service or a production management console.
+
+1. Apply the SQL migrations in filename order to a disposable PostgreSQL database. Provision an organization, a group and a short-lived enrollment token using an authorized database account. Store the SHA-256 digest of a randomly generated token with at least 32 bytes of entropy, not the plaintext. The API role needs explicit execute grants on the two agent functions and the table privileges required by those invoker functions.
+2. Set `ESP_DATABASE_URL` to a SQLAlchemy PostgreSQL URL using the `postgresql+psycopg` driver. From the API directory install `requirements.txt` and run `python -m uvicorn app.main:create_app --factory`. Check `/health/ready` before trying enrollment. Use validated HTTPS outside loopback and do not publish the development service as a production API.
+3. For local inventory only, set `ESP_VIEWER_ORGANIZATION_ID` to the provisioned organization UUID and `ESP_VIEWER_TOKEN` to a separate random secret of at least 32 characters. Restart the API. From the console directory run `npm ci` and `npm run dev`; enter the token in the console. This is a single-organization viewer, not administrator login or RBAC.
+4. On a Windows Rust build host, run `cargo build --release` from the agent directory. Set `ESP_SERVER_URL` and `ESP_INSTALLATION_ID` (a UUID for the test installation). Supply the short-lived token on standard input. The executable enrolls, sends one heartbeat then exits. It does not persist the credential, and re-running with the same installation ID requires a separately provisioned test enrollment rather than reusing the consumed token.
+
+For API integration tests, install pytest and httpx and set `ESP_TEST_DATABASE_URL` to a disposable, migrated database. Run `python -m pytest -q` from the API directory. Tests write enrollment data to that database.
+
+## Install and provision the Windows service
+
+Build the release agent and compile the Inno Setup definition at `installer/windows/ESP-Agent.iss`. The resulting setup is unsigned unless independently signed. It installs to Program Files and registers an initially manual Rust Windows service under LocalService. Installation does not enroll or start telemetry.
+
+From an elevated PowerShell, set `ESP_SERVER_URL` to the trusted management origin and run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --provision-service`. Provide a short-lived enrollment token through standard input. The agent stores the returned credential encrypted with Windows machine DPAPI; the state file grants access only to Administrators, SYSTEM and LocalService. Do not put the token in command-line arguments or installer logs.
+
+Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Successful startup switches the service to automatic start. Uninstall stops and unregisters the service and deletes protected local enrollment state. Revoke the endpoint server-side if it should no longer be trusted. This installer requires uninstall before installing a replacement version.
+
+## Central monitoring across networks
+
+On a Windows test endpoint you administer, run the Rust executable with `--check-local` to query and print aggregate counts without enrolling or uploading anything. To enable central collection, run it with `--monitor-network` and provide an unused short-lived enrollment token as above. The foreground process calls the native Windows IP Helper API every 60 seconds and sends up to eight observations per TCP/UDP × IPv4/IPv6 table. Records contain socket addresses and ports, protocol, PID, and collection time. It does not capture packets, DNS names, or connection history between samples.
+
+The same monitoring loop queries the Windows Event Log API for critical/error counts from the System and Application channels over the most recent five minutes (up to 100 per channel). It does not read event messages or collect the Security channel. The dashboard shows the latest successfully received counts and their receipt time. Missed samples are not buffered, and enrollment credentials remain in memory only.
+
+For access outside the development LAN:
+
+1. Build the console with `npm run build`. On the central host, configure `ESP_CONSOLE_DIR` to the built console directory and set the API database and read-only viewer variables described above.
+2. Put the FastAPI server behind a trusted HTTPS reverse proxy or managed web service on a public DNS hostname, keeping PostgreSQL private. Route the console and `/api/` through the same HTTPS origin. Verify `/health/ready` before enrolling.
+3. Set each authorized endpoint's `ESP_SERVER_URL` to that HTTPS origin. The agent initiates outbound HTTPS; no inbound endpoint port or same-LAN connection is required. Networks that block outbound access to the server must allow it or use a suitable organizational proxy.
+4. Open the HTTPS origin from an administrator's browser and load the inventory with the read-only viewer token. The console refreshes endpoint and sampled connection data every 30 seconds while it is open.
+
+This is deployment configuration guidance, not a provisioned cloud service. The viewer is a single-tenant development credential. Administrator authentication, retention enforcement and elevated installation/service acceptance tests are still required before production rollout.
+
+The supplied Compose setup builds the console and API into one image, keeps PostgreSQL off public ports, and places Caddy in front of the API. On a host you control with Docker Compose, point DNS at the host and allow inbound 80/443. Set `ESP_HTTPS_HOSTNAME`, `ESP_DATABASE_PASSWORD` (database bootstrap password), `ESP_DATABASE_URL`, `ESP_VIEWER_ORGANIZATION_ID`, and `ESP_VIEWER_TOKEN` through a protected environment file or your secret manager. Start the database first with `docker compose up -d db`. For the runtime URL provision a separate PostgreSQL login, grant only the function and table privileges required by the API, and point its URL at the internal `db` hostname. Initialize the organization and enrollment token using the administrative connection. Then run `docker compose up -d --build` and verify the HTTPS readiness route. The migration mount initializes **new** volumes only; existing databases need explicit migration application.
+
+To verify from another network, open that HTTPS origin from a separate connection, start an authorized enrolled agent there, and confirm a fresh heartbeat, machine health, and network observations on the viewer. Do not count a local loopback smoke test as remote validation.
+
+### Render API and Vercel console
+
+Use the root Render Blueprint for a free **development** Docker web service. Set `ESP_DATABASE_URL` to an existing, migrated PostgreSQL runtime connection, then set the viewer organization and its separate read-only token. The blueprint does not create or migrate a database. Confirm `/health/ready` after provisioning; the Render platform uses `/health/live` to distinguish an application startup from an unconfigured database.
+
+Import the repository into Vercel with Root Directory set to `apps/web-console`. Set `VITE_ESP_API_ORIGIN` to the Render HTTPS origin, and set Render's `ESP_FRONTEND_ORIGIN` to the exact Vercel production HTTPS origin (no path or trailing slash). Redeploy after changing the Vite variable. Never put the viewer token, enrollment token, or database URL in a `VITE_*` variable. Agents send directly to the Render origin, not to Vercel. Unauthenticated viewer requests must still be rejected after CORS is enabled.
+
+For a local real-machine integration check, build the release agent and web console first. Set `ESP_TEST_NODE_MODULES` to a directory containing the `@electric-sql/pglite` and `@electric-sql/pglite-socket` packages, then run `node tests/integration/windows-live-smoke.mjs` from the repository root. The check runs the release agent against a disposable loopback API and in-memory database, verifies dashboard data linkage, and shuts down the processes. It does not generate fake socket or log observations and does not send telemetry to any external host.

@@ -1,0 +1,31 @@
+name: Windows agent build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/endpoint-agent/**'
+      - 'installer/windows/**'
+      - '.github/workflows/agent-build.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test socket snapshot parser
+        run: cargo test --locked --manifest-path apps/endpoint-agent/Cargo.toml
+      - name: Compile Rust client
+        run: cargo build --release --locked --manifest-path apps/endpoint-agent/Cargo.toml
+      - name: Compile unsigned installer
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" installer/windows/ESP-Agent.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp-agent-unsigned
+          path: |
+            apps/endpoint-agent/target/release/esp-agent.exe
+            artifacts/ESP-Setup-x64.exe
+          if-no-files-found: error

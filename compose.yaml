@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: esp
+      POSTGRES_USER: esp
+      POSTGRES_PASSWORD: ${ESP_DATABASE_PASSWORD:?Set ESP_DATABASE_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esp -d esp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build: .
+    environment:
+      ESP_DATABASE_URL: ${ESP_DATABASE_URL:?Set ESP_DATABASE_URL}
+      ESP_VIEWER_ORGANIZATION_ID: ${ESP_VIEWER_ORGANIZATION_ID:?Set ESP_VIEWER_ORGANIZATION_ID}
+      ESP_VIEWER_TOKEN: ${ESP_VIEWER_TOKEN:?Set ESP_VIEWER_TOKEN}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  gateway:
+    image: caddy:2
+    environment:
+      ESP_HTTPS_HOSTNAME: ${ESP_HTTPS_HOSTNAME:?Set ESP_HTTPS_HOSTNAME}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - api
+    restart: unless-stopped
+volumes:
+  postgres_data:
+  caddy_data:
