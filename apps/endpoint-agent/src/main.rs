@@ -60,22 +60,57 @@ fn agent_client() -> Result<Client, Box<dyn Error>> {
         .build()?)
 }
 
-fn enroll(client: &Client, server: &Url) -> Result<Enrolled, Box<dyn Error>> {
+fn parse_seed_link(input: &str) -> Result<(Url, String), Box<dyn Error>> {
+    let mut link = Url::parse(input).map_err(|_| "invalid enrollment seed link")?;
+    if link.path() != "/enroll-device" {
+        return Err("invalid enrollment seed link path".into());
+    }
+    let seed = link
+        .fragment()
+        .ok_or("enrollment seed link is incomplete")?;
+    if !(32..=256).contains(&seed.len())
+        || !seed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("invalid enrollment seed link".into());
+    }
+    let seed = seed.to_owned();
+    link.set_fragment(None);
+    link.set_path("/");
+    Ok((server_url(link.as_str())?, seed))
+}
+
+fn enrollment_input() -> Result<(Url, String), Box<dyn Error>> {
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let input = input.trim();
+    if input.contains("://") {
+        let (server, seed) = parse_seed_link(input)?;
+        if let Ok(expected) = env::var("ESP_SERVER_URL") {
+            if server != server_url(&expected)? {
+                return Err("enrollment link does not match ESP_SERVER_URL".into());
+            }
+        }
+        return Ok((server, seed));
+    }
+    if !(32..=256).contains(&input.len()) {
+        return Err("provide the enrollment seed link on standard input".into());
+    }
+    Ok((server_url(&env::var("ESP_SERVER_URL")?)?, input.to_owned()))
+}
+
+fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn Error>> {
     let installation_id =
         env::var("ESP_INSTALLATION_ID").unwrap_or_else(|_| Uuid::new_v4().to_string());
     Uuid::parse_str(&installation_id)?;
     let hostname = env::var("COMPUTERNAME")?;
-    let mut token = String::new();
-    io::stdin().read_line(&mut token)?;
-    if !(32..=256).contains(&token.trim().len()) {
-        return Err("provide a valid enrollment token on standard input".into());
-    }
     let enrolled = client
         .post(server.join("/api/v1/agent/enroll")?)
         .json(&Enrollment {
             installation_id: &installation_id,
             hostname: &hostname,
-            token: token.trim(),
+            token: seed,
         })
         .send()?;
     if enrolled.status() != StatusCode::CREATED {
@@ -110,9 +145,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let server = server_url(&env::var("ESP_SERVER_URL")?)?;
+    let (server, seed) = enrollment_input()?;
     let client = agent_client()?;
-    let enrolled = enroll(&client, &server)?;
+    let enrolled = enroll(&client, &server, &seed)?;
     let heartbeat = client
         .post(server.join("/api/v1/agent/heartbeat")?)
         .bearer_auth(&enrolled.credential)
@@ -244,6 +279,28 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("ESP agent: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::parse_seed_link;
+
+    #[test]
+    fn seed_link_keeps_the_secret_out_of_the_server_url() {
+        let seed = "abcdefghijklmnopqrstuvwxyz0123456789-_";
+        let (server, parsed) =
+            parse_seed_link(&format!("https://esp.example/enroll-device#{seed}")).unwrap();
+        assert_eq!(server.as_str(), "https://esp.example/");
+        assert_eq!(parsed, seed);
+        for url in [
+            "http://esp.example/enroll-device",
+            "https://user@esp.example/enroll-device",
+            "https://esp.example/enroll-device?secret=1",
+            "https://esp.example/other",
+        ] {
+            assert!(parse_seed_link(&format!("{url}#{seed}")).is_err());
         }
     }
 }

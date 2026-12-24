@@ -1,11 +1,12 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rmdir, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { promisify } from "node:util";
 
 const root = process.cwd();
 const modules = process.env.ESP_TEST_NODE_MODULES;
@@ -20,7 +21,6 @@ const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 55439, maxC
 const organization = randomUUID();
 const group = randomUUID();
 const viewer = randomBytes(32).toString("base64url");
-const enrollment = randomBytes(32).toString("base64url");
 const origin = "http://127.0.0.1:58080/";
 const children = [];
 const spoolDir = await mkdtemp(path.join(tmpdir(), "esp-smoke-spool-"));
@@ -86,13 +86,20 @@ try {
   }
   await db.query("INSERT INTO organizations (id, name) VALUES ($1, 'Local smoke test')", [organization]);
   await db.query("INSERT INTO endpoint_groups (organization_id, id, name) VALUES ($1, $2, 'Local Windows')", [organization, group]);
-  await db.query(`
-    INSERT INTO enrollment_tokens (organization_id, group_id, token_digest, expires_at)
-    VALUES ($1, $2, $3, now() + interval '5 minutes')
-  `, [organization, group, createHash("sha256").update(enrollment).digest()]);
   await socket.start();
+  const python = path.join(root, ".venv", "Scripts", "python.exe");
+  const { stdout } = await promisify(execFile)(python, ["-c", `
+import sys
+from uuid import UUID
+import psycopg
+from scripts.issue_seed_link import issue_seed_link
+with psycopg.connect('postgresql://postgres@127.0.0.1:55439/postgres?sslmode=disable') as db:
+    link = issue_seed_link(db, 'https://esp.example', UUID(sys.argv[1]), UUID(sys.argv[2]))
+print(link)
+`, organization, group], { cwd: root });
+  const seedLink = new URL(stdout.trim());
   const httpLogs = process.env.ESP_TEST_HTTP_LOGS === "1" ? [] : ["--no-access-log"];
-  start(path.join(root, ".venv", "Scripts", "python.exe"),
+  start(python,
     ["-m", "uvicorn", "app.main:create_app", "--factory", "--host", "127.0.0.1", "--port", "58080", ...httpLogs], {
       cwd: path.join(root, "apps", "management-api"),
       stdio: ["ignore", "inherit", "inherit"],
@@ -116,12 +123,13 @@ try {
       proxy.listen(0, "127.0.0.1", resolve);
     });
   }
+  const agentOrigin = simulateLostAck ? `http://127.0.0.1:${proxy.address().port}/` : origin;
   const agent = start(path.join(root, "apps", "endpoint-agent", "target", "release", "esp-agent.exe"), ["--monitor-network"], {
     stdio: ["pipe", "inherit", "inherit"],
-    env: { ...process.env, ESP_SERVER_URL: simulateLostAck ? `http://127.0.0.1:${proxy.address().port}/` : origin,
+    env: { ...process.env, ESP_SERVER_URL: agentOrigin,
       ESP_INSTALLATION_ID: randomUUID(), ESP_EVENT_SPOOL: spoolPath },
   });
-  agent.stdin.end(enrollment + "\n");
+  agent.stdin.end(new URL(seedLink.pathname + seedLink.hash, agentOrigin).href + "\n");
   const headers = { Authorization: "Bearer " + viewer };
   const [endpoint, observations] = await until(async () => {
     if (agent.exitCode !== null) throw new Error("Agent exited before reporting telemetry");
@@ -133,6 +141,13 @@ try {
     const first = endpoints[0];
     return first?.status === "online" && first.event_log_summary && first.machine_health && rows.length > 0 ? [first, rows] : null;
   }, "real Windows heartbeat, event counts, machine health and socket records", simulateLostAck ? 180 : 60);
+  const replay = await fetch(new URL("api/v1/agent/enroll", origin), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ installation_id: randomUUID(), hostname: endpoint.hostname, token: seedLink.hash.slice(1) }),
+  });
+  if (replay.status !== 401) throw new Error("A consumed seed link could be replayed");
+  console.log("PASS: the server-issued seed registered one Windows agent and rejected reuse");
   if (!observations.every((row) => row.endpoint_id === endpoint.endpoint_id && row.observation_source === "socket_snapshot")) {
     throw new Error("Network observations were not linked to the enrolled endpoint");
   }

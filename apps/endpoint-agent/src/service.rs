@@ -1,4 +1,4 @@
-use crate::{agent_client, enroll, monitor, server_url, spool::Spool, Enrolled};
+use crate::{agent_client, enroll, enrollment_input, monitor, server_url, spool::Spool, Enrolled};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -205,8 +205,8 @@ pub fn provision() -> Result<()> {
     let path = state_path()?;
     let mut file = secure_state_file(&path)?;
     let result: Result<()> = (|| {
-        let server = server_url(&env::var("ESP_SERVER_URL")?)?;
-        let endpoint = enroll(&agent_client()?, &server)?;
+        let (server, seed) = enrollment_input()?;
+        let endpoint = enroll(&agent_client()?, &server, &seed)?;
         let state = EnrollmentState {
             server: server.to_string(),
             endpoint,

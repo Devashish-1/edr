@@ -13,7 +13,9 @@ For API integration tests, install pytest and httpx and set `ESP_TEST_DATABASE_U
 
 Build the release agent and compile the Inno Setup definition at `installer/windows/ESP-Agent.iss`. The resulting setup is unsigned unless independently signed. It installs to Program Files and registers an initially manual Rust Windows service under LocalService. Installation does not enroll or start telemetry.
 
-From an elevated PowerShell, set `ESP_SERVER_URL` to the trusted management origin and run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --provision-service`. Provide a short-lived enrollment token through standard input. The agent stores the returned credential encrypted with Windows machine DPAPI; the state file grants access only to Administrators, SYSTEM and LocalService. Do not put the token in command-line arguments or installer logs.
+**Server operator:** Run `python scripts/issue_seed_link.py <management-https-origin> <organization-uuid> <group-uuid>` and supply the administrative database URL on standard input. Send the resulting link privately to one client. It expires after 15 minutes and can register only one installation. Issuance does not require giving the client database or dashboard access.
+
+**Windows client (0.2.3+):** In elevated PowerShell, run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --provision-service`, paste the full link when the executable reads standard input, and press Enter. The link is consumed by the agent, not opened in a browser. If `ESP_SERVER_URL` is set, the link must match that origin. Do not put the link on the command line or in logs. The agent stores its separate device credential encrypted with Windows machine DPAPI; the state file grants access only to Administrators, SYSTEM and LocalService.
 
 Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Successful startup switches the service to automatic start. Uninstall stops and unregisters the service and deletes protected local enrollment state. Revoke the endpoint server-side if it should no longer be trusted. This installer requires uninstall before installing a replacement version.
 
