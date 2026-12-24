@@ -389,7 +389,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         with database().connect() as connection:
             return [dict(row) for row in connection.execute(text("""
-                SELECT n.endpoint_id, n.observation_id, e.hostname, n.observed_at,
+                SELECT n.endpoint_id, n.observation_id, e.hostname, n.observed_at, n.received_at,
                     n.observation_source, n.transport, host(n.local_address) AS local_address,
                     n.local_port, host(n.remote_address) AS remote_address, n.remote_port, n.process_id
                 FROM public.network_connection_observations n

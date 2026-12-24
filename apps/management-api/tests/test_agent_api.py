@@ -129,6 +129,11 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         listing = client.get("/api/v1/network-observations", headers=viewer_headers)
         assert listing.status_code == 200
         assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")] * 2
+        received = {row["observation_id"]: datetime.fromisoformat(row["received_at"]) for row in listing.json()}
+        assert all(timestamp.tzinfo is not None for timestamp in received.values())
+        assert client.post(batch_url, json=[second], headers=auth).json() == {"accepted": [second["observation_id"]], "conflicts": []}
+        replay_listing = client.get("/api/v1/network-observations", headers=viewer_headers)
+        assert {row["observation_id"]: datetime.fromisoformat(row["received_at"]) for row in replay_listing.json()} == received
         filtered = client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=443", headers=viewer_headers)
         assert [row["endpoint_id"] for row in filtered.json()] == [device] * 2
         assert client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=22", headers=viewer_headers).json() == []

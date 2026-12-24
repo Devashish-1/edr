@@ -47,6 +47,7 @@ type Observation = {
   endpoint_id: string;
   observation_id: string;
   observed_at: string;
+  received_at?: string;
   observation_source: string;
   transport: string;
   local_address: string;
@@ -206,9 +207,9 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
     {!result ? <p role="status">Loading observations…</p> : result.error ? <p role="alert">{result.error}</p> :
       !rows?.length ? <p>No matching observations for this device.</p> :
         <div className="table-wrap"><table>
-          <thead><tr><th>Observed</th><th>Protocol</th><th>Local</th><th>Remote</th><th>PID</th><th>Source</th></tr></thead>
+          <thead><tr><th>Observed on device</th><th>Received by server</th><th>Protocol</th><th>Local</th><th>Remote</th><th>PID</th><th>Source</th></tr></thead>
           <tbody>{rows.slice(0, pageSize).map((row) => <tr key={row.observation_id}>
-            <td>{date(row.observed_at)}</td><td>{row.transport.toUpperCase()}</td>
+            <td>{date(row.observed_at)}</td><td>{date(row.received_at ?? null)}</td><td>{row.transport.toUpperCase()}</td>
             <td>{socket(row.local_address, row.local_port)}</td>
             <td>{row.remote_address ? socket(row.remote_address, row.remote_port) : "Not reported"}</td>
             <td>{row.process_id ?? "—"}</td><td>{row.observation_source === "socket_snapshot" ? "Socket sample" : "OS event"}</td>
