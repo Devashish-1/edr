@@ -8,26 +8,34 @@ pub struct ProtectionStatus {
 
 #[cfg(windows)]
 pub fn collect() -> Option<ProtectionStatus> {
-    use windows_sys::Win32::System::SecurityCenter::*;
+    use windows_sys::core::HRESULT;
 
-    fn health(provider: WSC_SECURITY_PROVIDER) -> &'static str {
-        let mut result = WSC_SECURITY_PROVIDER_HEALTH_NOTMONITORED;
+    #[link(name = "wscapi.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+    extern "system" {
+        fn WscGetSecurityProviderHealth(provider: u32, health: *mut i32) -> HRESULT;
+    }
+
+    const FIREWALL: u32 = 1;
+    const ANTIVIRUS: u32 = 4;
+
+    fn health(provider: u32) -> &'static str {
+        let mut result = -1;
         // S_FALSE also sets the output to POOR when Security Center is stopped.
-        if unsafe { WscGetSecurityProviderHealth(provider as u32, &mut result) } != 0 {
+        if unsafe { WscGetSecurityProviderHealth(provider, &mut result) } != 0 {
             return "unavailable";
         }
         match result {
-            WSC_SECURITY_PROVIDER_HEALTH_GOOD => "healthy",
-            WSC_SECURITY_PROVIDER_HEALTH_POOR => "needs_attention",
-            WSC_SECURITY_PROVIDER_HEALTH_SNOOZE => "snoozed",
-            WSC_SECURITY_PROVIDER_HEALTH_NOTMONITORED => "not_monitored",
+            0 => "healthy",
+            1 => "not_monitored",
+            2 => "needs_attention",
+            3 => "snoozed",
             _ => "unavailable",
         }
     }
 
     Some(ProtectionStatus {
-        antivirus: health(WSC_SECURITY_PROVIDER_ANTIVIRUS),
-        firewall: health(WSC_SECURITY_PROVIDER_FIREWALL),
+        antivirus: health(ANTIVIRUS),
+        firewall: health(FIREWALL),
     })
 }
 
