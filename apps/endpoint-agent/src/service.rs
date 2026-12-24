@@ -14,8 +14,9 @@ use std::{
 use windows_service::{
     define_windows_service,
     service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-        ServiceInfo, ServiceSidType, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        Service, ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+        ServiceExitCode, ServiceInfo, ServiceSidType, ServiceStartType, ServiceState,
+        ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
     service_dispatcher,
@@ -336,16 +337,7 @@ pub fn start() -> Result<()> {
         NAME,
         ServiceAccess::START | ServiceAccess::QUERY_STATUS | ServiceAccess::CHANGE_CONFIG,
     )?;
-    service.start::<&str>(&[])?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        match service.query_status()?.current_state {
-            ServiceState::Running => break,
-            ServiceState::Stopped => return Err("service stopped before becoming ready".into()),
-            _ if Instant::now() >= deadline => return Err("service startup timed out".into()),
-            _ => std::thread::sleep(Duration::from_millis(200)),
-        }
-    }
+    start_service(&service)?;
     service.change_config(&spec(ServiceStartType::AutoStart)?)?;
     Ok(())
 }
@@ -362,6 +354,12 @@ pub fn remove() -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     };
+    stop_service(&service)?;
+    service.delete()?;
+    Ok(())
+}
+
+fn stop_service(service: &Service) -> Result<()> {
     if service.query_status()?.current_state != ServiceState::Stopped {
         if service.query_status()?.current_state != ServiceState::StopPending {
             service.stop()?;
@@ -374,8 +372,101 @@ pub fn remove() -> Result<()> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    service.delete()?;
     Ok(())
+}
+
+pub fn upgrade(target: &std::path::Path) -> Result<()> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        NAME,
+        ServiceAccess::QUERY_CONFIG
+            | ServiceAccess::QUERY_STATUS
+            | ServiceAccess::STOP
+            | ServiceAccess::START,
+    )?;
+    let config = service.query_config()?;
+    let expected = format!("\"{}\" --service", target.display());
+    if !config
+        .executable_path
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&expected)
+    {
+        return Err("service does not use the expected installed agent path".into());
+    }
+    let meta = std::fs::symlink_metadata(target)?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("installed agent is not a regular executable".into());
+    }
+
+    let restart = match service.query_status()?.current_state {
+        ServiceState::Running => true,
+        ServiceState::Stopped => false,
+        _ => return Err("service is transitioning; retry setup after it settles".into()),
+    };
+    let staged = target.with_extension("upgrade-stage");
+    let backup = target.with_extension("upgrade-backup");
+    if backup.try_exists()? || staged.try_exists()? {
+        return Err("an interrupted upgrade needs recovery before setup can continue".into());
+    }
+
+    let mut new_binary = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)?;
+    let copy = (|| -> io::Result<()> {
+        io::copy(&mut File::open(env::current_exe()?)?, &mut new_binary)?;
+        new_binary.sync_all()
+    })();
+    drop(new_binary);
+    let mut backed_up = false;
+    let result = copy.map_err(Into::into).and_then(|()| -> Result<()> {
+        stop_service(&service)?;
+        std::fs::rename(target, &backup)?;
+        backed_up = true;
+        std::fs::rename(&staged, target)?;
+        if !std::process::Command::new(target)
+            .arg("--prepare-spool")
+            .status()?
+            .success()
+        {
+            return Err("could not prepare the installed service queue".into());
+        }
+        if restart {
+            start_service(&service)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        if backed_up {
+            stop_service(&service)?;
+            if target.try_exists()? {
+                std::fs::remove_file(target)?;
+            }
+            std::fs::rename(&backup, target)?;
+        }
+        if restart && service.query_status()?.current_state != ServiceState::Running {
+            start_service(&service)?;
+        }
+        if staged.try_exists()? {
+            std::fs::remove_file(staged)?;
+        }
+        return Err(error);
+    }
+    std::fs::remove_file(backup)?;
+    Ok(())
+}
+
+fn start_service(service: &Service) -> Result<()> {
+    service.start::<&str>(&[])?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match service.query_status()?.current_state {
+            ServiceState::Running => return Ok(()),
+            ServiceState::Stopped => return Err("service exited before becoming ready".into()),
+            _ if Instant::now() >= deadline => return Err("service startup timed out".into()),
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
 }
 
 #[cfg(test)]

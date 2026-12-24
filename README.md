@@ -17,7 +17,9 @@ Build the release agent and compile the Inno Setup definition at `installer/wind
 
 **Windows client (0.2.3+):** In elevated PowerShell, run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --provision-service`, paste the full link when the executable reads standard input, and press Enter. The link is consumed by the agent, not opened in a browser. If `ESP_SERVER_URL` is set, the link must match that origin. Do not put the link on the command line or in logs. The agent stores its separate device credential encrypted with Windows machine DPAPI; the state file grants access only to Administrators, SYSTEM and LocalService.
 
-Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Successful startup switches the service to automatic start. Uninstall stops and unregisters the service and deletes protected local enrollment state. Revoke the endpoint server-side if it should no longer be trusted. This installer requires uninstall before installing a replacement version.
+Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Successful startup switches the service to automatic start. Uninstall stops and unregisters the service and deletes protected local enrollment state. Revoke the endpoint server-side if it should no longer be trusted.
+
+Starting with 0.2.4, run Setup directly over an existing Setup-managed installation to upgrade without re-enrolling. Setup stops the agent temporarily, replaces only the executable, and restarts it if it was running. The encrypted enrollment state and queue are not replaced. A stopped service remains stopped. Setup rejects downgrades based on the registered installer version. Use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="<path>"` for managed deployments. If power loss interrupts an upgrade, do not uninstall; retain the enrollment state and the executable backup for recovery.
 
 ## Central monitoring across networks
 
