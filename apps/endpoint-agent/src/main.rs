@@ -244,9 +244,20 @@ fn monitor(
                     {
                         Ok(response) if response.status() == StatusCode::OK => {
                             if let Ok(ack) = response.json::<BatchAck>() {
-                                delivered = spool.acknowledge(&batch, &ack.accepted).is_ok()
-                                    && ack.conflicts.is_empty()
-                                    && ack.accepted.len() == batch.len();
+                                match spool.acknowledge(&batch, &ack.accepted, &ack.conflicts) {
+                                    Ok(()) => {
+                                        delivered = true;
+                                        if !ack.conflicts.is_empty() {
+                                            eprintln!(
+                                                "Server rejected {} conflicting observations",
+                                                ack.conflicts.len()
+                                            );
+                                        }
+                                    }
+                                    Err(error) => {
+                                        eprintln!("Batch acknowledgment not applied: {error}")
+                                    }
+                                }
                             }
                         }
                         Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {

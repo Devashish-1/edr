@@ -21,9 +21,15 @@ Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Succes
 
 Starting with 0.2.4, run Setup directly over an existing Setup-managed installation to upgrade without re-enrolling. Setup stops the agent temporarily, replaces only the executable, and restarts it if it was running. The encrypted enrollment state and queue are not replaced. A stopped service remains stopped. Setup rejects downgrades based on the registered installer version. Use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="<path>"` for managed deployments. If power loss interrupts an upgrade, do not uninstall; retain the enrollment state and the executable backup for recovery.
 
+## Local Windows desktop status
+
+The separate Tauri build in `apps/endpoint-desktop` shows the local `ESPAgent` service state, including when the management server is unavailable. It uses query-only permissions and does not expose credentials or service controls. A running service alone does not mean the device is enrolled or reporting.
+
+On a Windows build host with the MSVC Rust toolchain and WebView2, run `npm ci`, then `npm run build` from `apps/endpoint-desktop`. Run `cargo build --locked --release --manifest-path src-tauri/Cargo.toml` to build the executable in `src-tauri/target/release`. The agent Setup currently installs the service only; the desktop executable is a separate build artifact.
+
 ## Central monitoring across networks
 
-Agent 0.2.2 sends socket observations through the authenticated batch API. The Windows service keeps up to 2,048 pending observations in a protected SQLite directory beside the binary. Foreground monitoring uses memory unless `ESP_EVENT_SPOOL` points to a private writable file. An interrupted upload is retried; the server can acknowledge records it already stored. Deploy the batch API before rolling out agent 0.2.2. Fresh service registration prepares the queue directory. If you replace just the binary in an existing service installation, run `--prepare-spool` elevated before restarting the service.
+Agent 0.2.2 and later send socket observations through the authenticated batch API. The Windows service keeps up to 2,048 pending observations in a protected SQLite directory beside the binary. Foreground monitoring uses memory unless `ESP_EVENT_SPOOL` points to a private writable file. An interrupted upload is retried; the server can acknowledge records it already stored. Fresh service registration prepares the queue directory. If you replace just the binary in an existing service installation, run `--prepare-spool` elevated before restarting the service.
 
 On a Windows test endpoint you administer, run the Rust executable with `--check-local` to query and print aggregate counts without enrolling or uploading anything. To enable central collection, run it with `--monitor-network` and provide an unused short-lived enrollment token as above. The foreground process calls the native Windows IP Helper API every 60 seconds and sends up to eight observations per TCP/UDP × IPv4/IPv6 table. Records contain socket addresses and ports, protocol, PID, and collection time. It does not capture packets, DNS names, or connection history between samples.
 
