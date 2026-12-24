@@ -1,6 +1,6 @@
 # ESP development integration
 
-This repository currently implements development enrollment, heartbeat and read-only inventory. It is not an installable Windows service or a production management console.
+This repository provides staging enrollment, heartbeat, read-only inventory and a Rust Windows service. It is not a production management console.
 
 1. Apply the SQL migrations in filename order to a disposable PostgreSQL database. Provision an organization, a group and a short-lived enrollment token using an authorized database account. Store the SHA-256 digest of a randomly generated token with at least 32 bytes of entropy, not the plaintext. The API role needs explicit execute grants on the two agent functions and the table privileges required by those invoker functions.
 2. Set `ESP_DATABASE_URL` to a SQLAlchemy PostgreSQL URL using the `postgresql+psycopg` driver. From the API directory install `requirements.txt` and run `python -m uvicorn app.main:create_app --factory`. Check `/health/ready` before trying enrollment. Use validated HTTPS outside loopback and do not publish the development service as a production API.
@@ -19,9 +19,17 @@ Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Succes
 
 ## Central monitoring across networks
 
+Agent 0.2.2 sends socket observations through the authenticated batch API. The Windows service keeps up to 2,048 pending observations in a protected SQLite directory beside the binary. Foreground monitoring uses memory unless `ESP_EVENT_SPOOL` points to a private writable file. An interrupted upload is retried; the server can acknowledge records it already stored. Deploy the batch API before rolling out agent 0.2.2. Fresh service registration prepares the queue directory. If you replace just the binary in an existing service installation, run `--prepare-spool` elevated before restarting the service.
+
 On a Windows test endpoint you administer, run the Rust executable with `--check-local` to query and print aggregate counts without enrolling or uploading anything. To enable central collection, run it with `--monitor-network` and provide an unused short-lived enrollment token as above. The foreground process calls the native Windows IP Helper API every 60 seconds and sends up to eight observations per TCP/UDP × IPv4/IPv6 table. Records contain socket addresses and ports, protocol, PID, and collection time. It does not capture packets, DNS names, or connection history between samples.
 
 The same monitoring loop queries the Windows Event Log API for critical/error counts from the System and Application channels over the most recent five minutes (up to 100 per channel). It does not read event messages or collect the Security channel. The dashboard shows the latest successfully received counts and their receipt time. Missed samples are not buffered, and enrollment credentials remain in memory only.
+
+Agent 0.2 reports a separate bounded audit snapshot. It enumerates machine-wide uninstall registry entries and counts present USB device nodes and keyboard devices visible to the agent session. Event categories query the preceding hour and report up to eight recent Windows event IDs/timestamps per source, without messages. These are Windows kernel System events, PowerShell engine lifecycle, USB Hub3, MSI installation/removal, AppLocker and Code Integrity blocks, and Security event 5145 **only** if that existing channel is readable. The agent does not enable auditing or broaden channel permissions. Event 5145 indicates a network share access check, not a completed transfer; keyboard collection never observes typed input.
+
+### File share audit coverage
+
+On authorized Windows SMB hosts, use organizational policy to enable **Audit Detailed File Share**, and grant Security event log read access to the individual **ESPAgent service SID**. Keep the service on its restricted LocalService account and do not grant the shared LocalService account log access. This is a host policy; enrolling a device or opening the dashboard does not enable it. The **File share access** category is visible to the authorized organization viewer. Agent 0.2.1 can query Security events with read access even when it cannot read channel configuration.
 
 For access outside the development LAN:
 

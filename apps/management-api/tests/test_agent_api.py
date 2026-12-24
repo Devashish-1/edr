@@ -83,6 +83,11 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         }, headers=auth).status_code == 422
         assert client.get("/api/v1/endpoints", headers=auth).status_code == 401
         viewer_headers = {"Authorization": "Bearer " + viewer}
+        overview = "/api/v1/fleet/overview"
+        assert client.get(overview, headers=auth).status_code == 401
+        assert client.get(overview, headers=viewer_headers).json() == {
+            "enrolled": 1, "online": 1, "offline": 0, "never_seen": 0, "revoked": 0,
+        }
         visible = client.get("/api/v1/endpoints", headers=viewer_headers)
         assert visible.status_code == 200
         assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
@@ -112,12 +117,20 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert client.post(network_url, json=observation, headers=auth).status_code == 201
         assert client.post(network_url, json=observation, headers=auth).status_code == 204
         assert client.post(network_url, json={**observation, "local_port": 444}, headers=auth).status_code == 409
+        batch_url = network_url + "/batch"
+        second = {**observation, "observation_id": str(uuid4())}
+        assert client.post(batch_url, json=[second]).status_code == 401
+        assert client.post(batch_url, json=[second, second], headers=auth).status_code == 422
+        batch = [{**observation, "local_port": 444}, second]
+        expected = {"accepted": [second["observation_id"]], "conflicts": [observation["observation_id"]]}
+        assert client.post(batch_url, json=batch, headers=auth).json() == expected
+        assert client.post(batch_url, json=batch, headers=auth).json() == expected
         assert client.get("/api/v1/network-observations", headers=auth).status_code == 401
         listing = client.get("/api/v1/network-observations", headers=viewer_headers)
         assert listing.status_code == 200
-        assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")]
+        assert [(row["hostname"], row["local_address"]) for row in listing.json()] == [("test-host", "2001:db8::1")] * 2
         filtered = client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=443", headers=viewer_headers)
-        assert [row["endpoint_id"] for row in filtered.json()] == [device]
+        assert [row["endpoint_id"] for row in filtered.json()] == [device] * 2
         assert client.get(f"/api/v1/network-observations?endpoint_id={device}&tcp_port=22", headers=viewer_headers).json() == []
         assert client.get(f"/api/v1/network-observations?endpoint_id={uuid4()}", headers=viewer_headers).json() == []
         foreign_tenant, foreign_device = uuid4(), uuid4()
@@ -135,6 +148,7 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
             """), {"tenant": foreign_tenant, "device": foreign_device, "observation": uuid4()})
         assert client.get("/api/v1/endpoints?q=foreign-host", headers=viewer_headers).json() == []
         assert client.get(f"/api/v1/network-observations?endpoint_id={foreign_device}", headers=viewer_headers).json() == []
+        assert client.get(overview, headers=viewer_headers).json()["enrolled"] == 1
         with engine.begin() as db:
             row = db.execute(text("""
                 SELECT endpoint_id, agent_version FROM endpoint_heartbeats WHERE organization_id = :tenant

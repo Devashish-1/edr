@@ -1,11 +1,11 @@
-use crate::{agent_client, enroll, monitor, server_url, Enrolled};
+use crate::{agent_client, enroll, monitor, server_url, spool::Spool, Enrolled};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    os::windows::{ffi::OsStrExt, io::FromRawHandle},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt, io::FromRawHandle},
     path::PathBuf,
     ptr::{null, null_mut},
     sync::mpsc,
@@ -15,7 +15,7 @@ use windows_service::{
     define_windows_service,
     service::{
         ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-        ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+        ServiceInfo, ServiceSidType, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
     service_dispatcher,
@@ -31,10 +31,15 @@ use windows_sys::Win32::{
         },
         SECURITY_ATTRIBUTES,
     },
-    Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL},
+    Storage::FileSystem::{
+        CreateDirectoryW, CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    },
 };
 
 const NAME: &str = "ESPAgent";
+// Stable SCM service SID for NAME, as reported by Windows for ESPAgent.
+const SERVICE_SID: &str = "S-1-5-80-1653836922-1398883049-1451791613-3834717714-1810180126";
 const MAX_STATE: u64 = 16_384;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -46,6 +51,71 @@ struct EnrollmentState {
 
 fn state_path() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("esp-agent.state"))
+}
+
+fn spool_dir() -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name("esp-agent.queue"))
+}
+
+fn check_spool_dir(path: &std::path::Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other(
+            "Agent spool directory is not a regular directory",
+        ));
+    }
+    Ok(())
+}
+
+fn create_spool_dir() -> Result<()> {
+    let path = spool_dir()?;
+    if path.exists() {
+        check_spool_dir(&path)?;
+        return Ok(());
+    }
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let acl: Vec<u16> =
+        format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{SERVICE_SID})")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+    let mut descriptor = null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.as_ptr(),
+            1,
+            &mut descriptor,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let result = if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    unsafe { LocalFree(descriptor) };
+    Ok(result?)
+}
+
+pub fn prepare_spool() -> Result<()> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        NAME,
+        ServiceAccess::QUERY_CONFIG | ServiceAccess::CHANGE_CONFIG,
+    )?;
+    // Keep an existing restricted token configuration, if managed by the administrator.
+    if matches!(service.get_config_service_sid_info()?, ServiceSidType::None) {
+        service.set_config_service_sid_info(ServiceSidType::Unrestricted)?;
+    }
+    create_spool_dir()
 }
 
 fn crypt(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
@@ -198,12 +268,16 @@ fn run_service() -> Result<()> {
         let state = read_state()?;
         let server = server_url(&state.server)?;
         let client = agent_client()?;
+        let directory = spool_dir()?;
+        check_spool_dir(&directory)?;
+        let endpoint_id = uuid::Uuid::parse_str(&state.endpoint.endpoint_id)?;
+        let queue = Spool::open(Some(&directory.join(format!("{endpoint_id}.sqlite"))))?;
         handle.set_service_status(status(
             ServiceState::Running,
             ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
             0,
         ))?;
-        monitor(&client, &server, &state.endpoint, |duration| {
+        monitor(&client, &server, &state.endpoint, queue, |duration| {
             stopping |= !matches!(
                 receiver.recv_timeout(duration),
                 Err(mpsc::RecvTimeoutError::Timeout)
@@ -239,9 +313,19 @@ pub fn register() -> Result<()> {
         ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CREATE_SERVICE)?;
     let service = manager.create_service(
         &spec(ServiceStartType::OnDemand)?,
-        ServiceAccess::CHANGE_CONFIG,
+        ServiceAccess::CHANGE_CONFIG | ServiceAccess::DELETE,
     )?;
-    service.set_description("Reports authorized Windows endpoint health and network metadata.")?;
+    let setup =
+        service.set_description("Reports authorized Windows endpoint health and network metadata.");
+    let initialized = (|| -> Result<()> {
+        setup?;
+        service.set_config_service_sid_info(ServiceSidType::Unrestricted)?;
+        create_spool_dir()
+    })();
+    if initialized.is_err() {
+        service.delete()?;
+    }
+    initialized?;
     Ok(())
 }
 

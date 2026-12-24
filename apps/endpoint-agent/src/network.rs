@@ -2,7 +2,7 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct Observation {
-    observation_id: String,
+    pub(crate) observation_id: String,
     observed_at: u64,
     observation_source: &'static str,
     transport: &'static str,

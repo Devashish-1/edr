@@ -38,7 +38,17 @@ dt { color: #a9bbd2; }
 dd { margin: .3rem 0 0; }
 .pager { display: flex; align-items: center; justify-content: space-between; margin-top: .85rem; gap: .5rem; }
 .table-wrap { overflow: auto; }
+.workspace { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.workspace > * { min-width: 0; }
+.module-nav input { width: 100%; }
+.module-nav details { margin-top: .65rem; }
+.module-nav summary { cursor: pointer; font-weight: 600; }
+.module-nav ul { padding: 0; margin: .3rem 0; list-style: none; }
+.module-nav li > * { display: block; padding: .4rem; border-radius: .35rem; }
+.module-nav a[aria-current=page] { background: #19314c; }
+a { color: #98ccff; }
 table { border-collapse: collapse; width: 100%; background: #111d2f; }
 th, td { text-align: left; padding: .7rem; border-bottom: 1px solid #35465d; white-space: nowrap; }
 small { display: block; margin-top: .3rem; }
 @media (max-width: 760px) { .fleet { grid-template-columns: 1fr; } main { margin: 1.5rem auto; padding: 0 .8rem; } }
+@media (max-width: 1050px) { .workspace { grid-template-columns: 1fr; } }

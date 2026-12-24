@@ -9,6 +9,7 @@ mod health;
 mod network;
 #[cfg(windows)]
 mod service;
+mod spool;
 
 #[derive(Serialize)]
 struct Enrollment<'a> {
@@ -91,6 +92,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("--remove-service") => return service::remove(),
         Some("--provision-service") => return service::provision(),
         Some("--start-service") => return service::start(),
+        Some("--prepare-spool") => return service::prepare_spool(),
         _ => {}
     }
     if env::args().any(|arg| arg == "--check-local") {
@@ -130,7 +132,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     );
     if env::args().any(|arg| arg == "--monitor-network") {
         println!("Sending authorized Windows socket snapshots to the configured server. Press Ctrl+C to stop.");
-        monitor(&client, &server, &enrolled, |duration| {
+        let path = env::var_os("ESP_EVENT_SPOOL").map(std::path::PathBuf::from);
+        let queue = spool::Spool::open(path.as_deref())?;
+        monitor(&client, &server, &enrolled, queue, |duration| {
             std::thread::sleep(duration);
             false
         })?;
@@ -142,69 +146,93 @@ fn monitor(
     client: &Client,
     server: &Url,
     enrolled: &Enrolled,
+    mut spool: spool::Spool,
     mut stop: impl FnMut(Duration) -> bool,
 ) -> Result<(), Box<dyn Error>> {
-    let observations_url = server.join("/api/v1/agent/network-observations")?;
+    #[derive(Deserialize)]
+    struct BatchAck {
+        accepted: Vec<String>,
+        conflicts: Vec<String>,
+    }
+    let observations_url = server.join("/api/v1/agent/network-observations/batch")?;
     let heartbeat_url = server.join("/api/v1/agent/heartbeat")?;
+    let mut delay = 60;
     while !stop(Duration::ZERO) {
-        let event_log_summary = match eventlog::collect() {
-            Ok(summary) => Some(summary),
-            Err(error) => {
-                eprintln!("Windows event log summary unavailable: {error}");
-                None
+        match network::collect() {
+            Ok(items) => {
+                let skipped = spool.enqueue(items)?;
+                if skipped > 0 {
+                    eprintln!("Network spool is full; skipped {skipped} new observations");
+                }
             }
+            Err(error) => eprintln!("Snapshot unavailable: {error}"),
+        }
+        let body = Heartbeat {
+            agent_version: env!("CARGO_PKG_VERSION"),
+            event_log_summary: eventlog::collect().ok(),
+            machine_health: health::collect().ok(),
+            machine_audit: audit::collect(),
         };
+        let mut delivered = false;
         match client
             .post(heartbeat_url.clone())
             .bearer_auth(&enrolled.credential)
-            .json(&Heartbeat {
-                agent_version: env!("CARGO_PKG_VERSION"),
-                event_log_summary,
-                machine_health: health::collect().ok(),
-                machine_audit: audit::collect(),
-            })
+            .json(&body)
             .send()
         {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
-                match network::collect() {
-                    Ok(observations) => {
-                        for observation in observations {
-                            if stop(Duration::ZERO) {
-                                return Ok(());
-                            }
-                            match client
-                                .post(observations_url.clone())
-                                .bearer_auth(&enrolled.credential)
-                                .json(&observation)
-                                .send()
-                            {
-                                Ok(response)
-                                    if matches!(
-                                        response.status(),
-                                        StatusCode::CREATED | StatusCode::NO_CONTENT
-                                    ) => {}
-                                Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
-                                    return Err(
-                                        "device credential rejected; monitoring stopped".into()
-                                    )
-                                }
-                                _ => {
-                                    eprintln!("Snapshot upload interrupted; retrying on the next interval");
-                                    break;
-                                }
+                if stop(Duration::ZERO) {
+                    return Ok(());
+                }
+                for _ in 0..2 {
+                    if stop(Duration::ZERO) {
+                        return Ok(());
+                    }
+                    let batch = spool.pending()?;
+                    if batch.is_empty() {
+                        delivered = true;
+                        break;
+                    }
+                    delivered = false;
+                    let payload: Vec<_> = batch.iter().map(|(_, value)| value).collect();
+                    match client
+                        .post(observations_url.clone())
+                        .bearer_auth(&enrolled.credential)
+                        .json(&payload)
+                        .send()
+                    {
+                        Ok(response) if response.status() == StatusCode::OK => {
+                            if let Ok(ack) = response.json::<BatchAck>() {
+                                delivered = spool.acknowledge(&batch, &ack.accepted).is_ok()
+                                    && ack.conflicts.is_empty()
+                                    && ack.accepted.len() == batch.len();
                             }
                         }
+                        Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
+                            return Err("device credential rejected; monitoring stopped".into())
+                        }
+                        _ => {}
                     }
-                    Err(error) => eprintln!("Snapshot unavailable: {error}"),
+                    if !delivered {
+                        break;
+                    }
                 }
             }
             Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
                 return Err("device credential rejected; monitoring stopped".into())
             }
-            _ => eprintln!("Management server unavailable; retrying in 60 seconds"),
+            _ => {}
         }
-        if stop(Duration::from_secs(60)) {
+        if delivered {
+            delay = 60;
+        } else {
+            eprintln!("Upload not fully acknowledged; pending observations retained");
+        }
+        if stop(Duration::from_secs(delay)) {
             break;
+        }
+        if !delivered {
+            delay = (delay * 2).min(300);
         }
     }
     Ok(())

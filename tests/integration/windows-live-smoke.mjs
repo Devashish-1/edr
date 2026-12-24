@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rmdir, unlink } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
@@ -21,6 +23,46 @@ const viewer = randomBytes(32).toString("base64url");
 const enrollment = randomBytes(32).toString("base64url");
 const origin = "http://127.0.0.1:58080/";
 const children = [];
+const spoolDir = await mkdtemp(path.join(tmpdir(), "esp-smoke-spool-"));
+const spoolPath = path.join(spoolDir, "observations.sqlite");
+const simulateLostAck = process.env.ESP_TEST_LOST_ACK === "1";
+let committedBatch;
+let replayVerified = false;
+const proxy = createServer(async (request, response) => {
+  try {
+    if (request.method !== "POST" || ![
+      "/api/v1/agent/enroll", "/api/v1/agent/heartbeat", "/api/v1/agent/network-observations/batch",
+    ].includes(request.url)) {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const upstream = await fetch(new URL(request.url, origin), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(request.headers.authorization ? { Authorization: request.headers.authorization } : {}),
+      },
+      body,
+    });
+    const output = await upstream.text();
+    if (upstream.ok && request.url.endsWith("/batch")) {
+      const sent = JSON.parse(body).map((item) => item.observation_id);
+      const acknowledged = JSON.parse(output).accepted;
+      if (!committedBatch && sent.every((id) => acknowledged.includes(id))) {
+        committedBatch = sent;
+        response.writeHead(503).end();
+        return;
+      }
+      replayVerified ||= committedBatch?.every((id, index) => sent[index] === id && acknowledged.includes(id));
+    }
+    response.writeHead(upstream.status, { "Content-Type": "application/json" }).end(output);
+  } catch {
+    response.writeHead(502).end();
+  }
+});
 
 function start(command, args, options) {
   const child = spawn(command, args, { ...options, windowsHide: true });
@@ -28,8 +70,8 @@ function start(command, args, options) {
   return child;
 }
 
-async function until(get, label) {
-  for (let attempt = 0; attempt < 60; attempt++) {
+async function until(get, label, attempts = 60) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const result = await get();
     if (result) return result;
     await pause(500);
@@ -68,9 +110,16 @@ try {
   if (!page.ok || !(await page.text()).includes("ESP Endpoint Inventory")) {
     throw new Error("API did not serve the built dashboard");
   }
+  if (simulateLostAck) {
+    await new Promise((resolve, reject) => {
+      proxy.once("error", reject);
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+  }
   const agent = start(path.join(root, "apps", "endpoint-agent", "target", "release", "esp-agent.exe"), ["--monitor-network"], {
     stdio: ["pipe", "inherit", "inherit"],
-    env: { ...process.env, ESP_SERVER_URL: origin, ESP_INSTALLATION_ID: randomUUID() },
+    env: { ...process.env, ESP_SERVER_URL: simulateLostAck ? `http://127.0.0.1:${proxy.address().port}/` : origin,
+      ESP_INSTALLATION_ID: randomUUID(), ESP_EVENT_SPOOL: spoolPath },
   });
   agent.stdin.end(enrollment + "\n");
   const headers = { Authorization: "Bearer " + viewer };
@@ -83,7 +132,7 @@ try {
     const [endpoints, rows] = await Promise.all([fleet.json(), network.json()]);
     const first = endpoints[0];
     return first?.status === "online" && first.event_log_summary && first.machine_health && rows.length > 0 ? [first, rows] : null;
-  }, "real Windows heartbeat, event counts, machine health and socket records");
+  }, "real Windows heartbeat, event counts, machine health and socket records", simulateLostAck ? 180 : 60);
   if (!observations.every((row) => row.endpoint_id === endpoint.endpoint_id && row.observation_source === "socket_snapshot")) {
     throw new Error("Network observations were not linked to the enrolled endpoint");
   }
@@ -95,9 +144,20 @@ try {
   if (!snapshot.audit.software?.length || snapshot.audit.sources.length !== 8) {
     throw new Error("Windows software inventory or audit source status was absent");
   }
+  const overviewResponse = await fetch(new URL("api/v1/fleet/overview", origin), { headers });
+  if (!overviewResponse.ok) throw new Error("Fleet overview failed");
+  const overview = await overviewResponse.json();
+  if (overview.enrolled !== 1 || overview.online !== 1 || overview.offline !== 0) {
+    throw new Error("Fleet overview did not count the real Windows endpoint");
+  }
+  console.log("PASS: fleet overview counted the enrolled Windows agent as online");
   console.log(`PASS: real Windows agent reported ${observations.length} socket observations, event counts, and machine health to the API serving the dashboard`);
   console.log(`PASS: Windows audit reported ${snapshot.audit.software.length} registry applications and ${snapshot.audit.sources.length} source statuses`);
   console.log("Source coverage:", snapshot.audit.sources.map((row) => row.source + "=" + row.state).join(", "));
+  if (simulateLostAck) {
+    await until(() => replayVerified, "acknowledged replay after dropped response", 180);
+    console.log(`PASS: the agent retried ${committedBatch.length} already-committed observations with identical IDs after the first acknowledgment was dropped`);
+  }
 } finally {
   for (const child of children.reverse()) {
     if (child.exitCode === null && child.pid) {
@@ -106,6 +166,11 @@ try {
       await exit;
     }
   }
+  if (proxy.listening) await new Promise((resolve) => proxy.close(resolve));
   await socket.stop();
   await db.close();
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+    await unlink(spoolPath + suffix).catch((error) => { if (error.code !== "ENOENT") throw error; });
+  }
+  await rmdir(spoolDir);
 }

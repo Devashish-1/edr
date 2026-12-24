@@ -281,6 +281,48 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise HTTPException(409, "Observation ID already used with different data")
         return Response(status_code=201 if result == "created" else 204)
 
+    @app.post("/api/v1/agent/network-observations/batch")
+    def network_batch(
+        payload: Annotated[list[NetworkObservation], Field(min_length=1, max_length=32)],
+        auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ):
+        if auth is None or not 32 <= len(auth.credentials) <= 256:
+            raise unauthorized()
+        if len({item.observation_id for item in payload}) != len(payload):
+            raise HTTPException(422, "Observation IDs must be unique within a batch")
+        digest = credential_digest(auth.credentials)
+        accepted: list[UUID] = []
+        conflicts: list[UUID] = []
+        with database().begin() as connection:
+            for item in payload:
+                result = store_observation(connection, digest, item)
+                if result == "unauthorized":
+                    raise unauthorized()
+                (conflicts if result == "conflict" else accepted).append(item.observation_id)
+        return {"accepted": accepted, "conflicts": conflicts}
+
+    @app.get("/api/v1/fleet/overview")
+    def fleet_overview(
+        response: Response,
+        auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ):
+        tenant = require_viewer(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            return dict(connection.execute(text("""
+                SELECT count(*) AS enrolled,
+                    count(*) FILTER (WHERE e.revoked_at IS NULL
+                        AND h.received_at >= now() - interval '3 minutes') AS online,
+                    count(*) FILTER (WHERE e.revoked_at IS NULL
+                        AND h.received_at < now() - interval '3 minutes') AS offline,
+                    count(*) FILTER (WHERE e.revoked_at IS NULL AND h.received_at IS NULL) AS never_seen,
+                    count(*) FILTER (WHERE e.revoked_at IS NOT NULL) AS revoked
+                FROM public.endpoints e
+                LEFT JOIN public.endpoint_heartbeats h
+                  ON h.organization_id = e.organization_id AND h.endpoint_id = e.id
+                WHERE e.organization_id = :tenant
+            """), {"tenant": tenant}).mappings().one())
+
     @app.get("/api/v1/endpoints", response_model=list[EndpointSummary])
     def endpoints(
         response: Response,

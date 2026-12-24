@@ -1,5 +1,5 @@
 #define AgentName "ESP Endpoint Agent"
-#define AgentVersion "0.2.1"
+#define AgentVersion "0.2.2"
 
 [Setup]
 AppId=ESPAgent.Windows
@@ -24,6 +24,9 @@ Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestDir: "{app
 
 [UninstallDelete]
 Type: files; Name: "{app}\esp-agent.state"
+Type: files; Name: "{app}\esp-agent.queue\*.sqlite"
+Type: files; Name: "{app}\esp-agent.queue\*.sqlite-journal"
+Type: dirifempty; Name: "{app}\esp-agent.queue"
 
 [Code]
 function InitializeSetup(): Boolean;

@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { HashRouter, Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { navigation } from "./navigation";
 import "./style.css";
 
 function resolveApiOrigin(value: string | undefined): string | null {
@@ -266,8 +268,7 @@ function AuditDetails({ token, endpoint, category }: { token: string; endpoint: 
   </>;
 }
 
-function Detail({ token, endpoint }: { token: string; endpoint: Endpoint }) {
-  const [category, setCategory] = useState<Category>("overview");
+function Detail({ token, endpoint, category, onCategory }: { token: string; endpoint: Endpoint; category: Category; onCategory: (category: Category) => void }) {
   const id = useId();
   let content: ReactNode;
   if (category === "overview") {
@@ -294,7 +295,7 @@ function Detail({ token, endpoint }: { token: string; endpoint: Endpoint }) {
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
     <label className="category-label" htmlFor={id}>Log category</label>
-    <select id={id} value={category} onChange={(e) => setCategory(e.target.value as Category)}>
+    <select id={id} value={category} onChange={(e) => onCategory(e.target.value as Category)}>
       {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
     <h3>{categories[category]}</h3>
@@ -306,17 +307,22 @@ function Fleet({ token }: { token: string }) {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
-  const [selected, setSelected] = useState<string | null>(null);
+  const { view, deviceId } = useParams();
+  const navigate = useNavigate();
+  const category: Category = view && Object.hasOwn(categories, view) ? view as Category : "overview";
   const query = new URLSearchParams({ q: search, limit: String(pageSize + 1), offset: String(page * pageSize) });
   const result = useResource<Endpoint[]>(token, "/api/v1/endpoints?" + query);
   const items = result?.data;
   const visible = items?.slice(0, pageSize);
-  const device = visible?.find((item) => item.endpoint_id === selected) ?? visible?.[0];
+  const listed = visible?.find((item) => item.endpoint_id === deviceId);
+  const direct = useResource<Endpoint[]>(token, deviceId && !listed
+    ? "/api/v1/endpoints?" + new URLSearchParams({ q: deviceId, limit: "1" }) : null);
+  const device = deviceId ? listed ?? direct?.data?.find((item) => item.endpoint_id === deviceId) : visible?.[0];
   function searchDevices(event: FormEvent) {
     event.preventDefault();
     setSearch(draft.trim());
     setPage(0);
-    setSelected(null);
+    navigate("/endpoints/" + category);
   }
   return <div className="fleet">
     <aside className="panel devices">
@@ -330,15 +336,56 @@ function Fleet({ token }: { token: string }) {
       {result?.error && <p role="alert">{result.error}</p>}
       {visible?.length === 0 && <p>No matching devices.</p>}
       <ul className="device-list">{visible?.map((item) => <li key={item.endpoint_id}>
-        <button type="button" className="device" aria-pressed={device?.endpoint_id === item.endpoint_id} onClick={() => setSelected(item.endpoint_id)}>
+        <button type="button" className="device" aria-pressed={device?.endpoint_id === item.endpoint_id}
+          onClick={() => navigate("/endpoints/" + category + "/" + item.endpoint_id)}>
           <span><strong>{item.hostname}</strong><small className="identifier">{item.endpoint_id}</small></span>
           <span className={"status " + item.status}>{item.status}</span>
         </button>
       </li>)}</ul>
-      <Pager page={page} onChange={(next) => { setPage(next); setSelected(null); }} hasNext={(items?.length ?? 0) > pageSize} />
+      <Pager page={page} onChange={(next) => { setPage(next); navigate("/endpoints/" + category); }} hasNext={(items?.length ?? 0) > pageSize} />
     </aside>
-    {device && <Detail key={device.endpoint_id} token={token} endpoint={device} />}
+    {device && <Detail key={device.endpoint_id} token={token} endpoint={device} category={category}
+      onCategory={(next) => navigate("/endpoints/" + next + "/" + device.endpoint_id)} />}
+    {deviceId && !device && <p role={direct?.error ? "alert" : "status"}>
+      {direct?.error || (direct?.data ? "Endpoint not found." : "Loading endpoint…")}
+    </p>}
   </div>;
+}
+
+const metrics = [
+  ["enrolled", "Enrolled"], ["online", "Online"], ["offline", "Offline"],
+  ["never_seen", "Never reported"], ["revoked", "Revoked"],
+] as const;
+
+function Overview({ token }: { token: string }) {
+  const summary = useResource<Record<typeof metrics[number][0], number>>(token, "/api/v1/fleet/overview");
+  return <section className="panel"><h2>Fleet overview</h2>
+    <p className="muted">Online endpoints have reported a heartbeat in the last three minutes.</p>
+    {!summary && <p role="status">Loading fleet totals…</p>}
+    {summary?.error && <p role="alert">{summary.error}</p>}
+    {summary?.data && <dl className="metrics">{metrics.map(([key, label]) => <div key={key}>
+      <dt>{label}</dt><dd>{summary.data?.[key].toLocaleString()}</dd>
+    </div>)}</dl>}
+    <Link to="/endpoints">Investigate an endpoint →</Link>
+  </section>;
+}
+
+function Sidebar() {
+  const [search, setSearch] = useState("");
+  return <nav className="panel module-nav" aria-label="Management console">
+    <label htmlFor="module-search">Find a module</label>
+    <input id="module-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
+    {navigation.map(([group, entries], index) => {
+      const matches = entries.filter(([name]) => name.toLowerCase().includes(search.trim().toLowerCase()));
+      return matches.length > 0 && <details key={group} open={index === 0 || Boolean(search.trim())}>
+        <summary>{group}</summary>
+        <ul>{matches.map(([name, route]) => <li key={name}>
+          {route ? <NavLink end to={route}>{name}{name === "Device Control" && <small>USB inventory only</small>}</NavLink> :
+            <span>{name}<small>Not implemented</small></span>}
+        </li>)}</ul>
+      </details>;
+    })}
+  </nav>;
 }
 
 function Inventory() {
@@ -346,9 +393,16 @@ function Inventory() {
   return <main>
     <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1></header>
     <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))} />
-    {viewer && <Fleet key={viewer.revision} token={viewer.token} />}
+    {viewer && <div className="workspace">
+      <Sidebar />
+      <Routes key={viewer.revision}>
+        <Route index element={<Overview token={viewer.token} />} />
+        <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={viewer.token} />} />
+        <Route path="*" element={<p>Page not found. <Link to="/">Return to overview</Link>.</p>} />
+      </Routes>
+    </div>}
   </main>;
 }
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<Inventory />);
+if (root) createRoot(root).render(<HashRouter><Inventory /></HashRouter>);
