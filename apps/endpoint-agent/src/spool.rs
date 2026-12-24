@@ -24,9 +24,29 @@ impl Spool {
              );
              CREATE TABLE IF NOT EXISTS rejected (
                sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE
+             );
+             CREATE TABLE IF NOT EXISTS telemetry_policy (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1), network_enabled INTEGER NOT NULL
              );",
         )?;
         Ok(Self(db))
+    }
+
+    pub fn network_enabled(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT COALESCE((SELECT network_enabled FROM telemetry_policy WHERE singleton=1), 1)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn set_network_enabled(&self, enabled: bool) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO telemetry_policy VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET network_enabled=excluded.network_enabled",
+            [enabled],
+        )?;
+        Ok(())
     }
 
     pub fn enqueue(&mut self, observations: Vec<Observation>) -> Result<usize> {
@@ -105,6 +125,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("esp-spool-{}.sqlite", Uuid::new_v4()));
         let result = (|| -> Result<()> {
             let spool = Spool::open(Some(&path))?;
+            assert!(spool.network_enabled()?);
+            spool.set_network_enabled(false)?;
             for id in ["first", "second"] {
                 spool
                     .0
@@ -112,6 +134,7 @@ mod tests {
             }
             drop(spool);
             let mut spool = Spool::open(Some(&path))?;
+            assert!(!spool.network_enabled()?);
             let batch = spool.pending()?;
             assert_eq!(batch.len(), 2);
             assert!(spool.acknowledge(&batch, &["unknown".into()], &[]).is_err());

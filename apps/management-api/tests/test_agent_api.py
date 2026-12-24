@@ -44,6 +44,9 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
     viewer = token_urlsafe(32)
     monkeypatch.setenv("ESP_VIEWER_TOKEN", viewer)
     monkeypatch.setenv("ESP_VIEWER_ORGANIZATION_ID", str(tenant))
+    admin = token_urlsafe(32)
+    monkeypatch.setenv("ESP_POLICY_ADMIN_TOKEN", admin)
+    monkeypatch.setenv("ESP_POLICY_ADMIN_ORGANIZATION_ID", str(tenant))
     engine = create_engine(url, hide_parameters=True)
     with engine.begin() as db:
         db.execute(text("INSERT INTO organizations (id, name) VALUES (:tenant, 'API test')"), {"tenant": tenant})
@@ -119,6 +122,18 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert client.post(network_url, json={**observation, "local_port": 444}, headers=auth).status_code == 409
         batch_url = network_url + "/batch"
         second = {**observation, "observation_id": str(uuid4())}
+        policy = "/api/v1/admin/telemetry-policy"
+        admin_headers = {"Authorization": "Bearer " + admin}
+        pause = {"expected_revision": 0, "network_enabled": False}
+        assert client.put(policy, json=pause, headers=viewer_headers).status_code == 401
+        assert client.put(policy, json=pause, headers=auth).status_code == 401
+        assert client.get(policy, headers=admin_headers).json() == {"revision": 0, "network_enabled": True}
+        assert client.put(policy, json=pause, headers=admin_headers).json() == {"revision": 1, "network_enabled": False}
+        assert client.put(policy, json=pause, headers=admin_headers).status_code == 409
+        assert client.post(network_url, json=second, headers=auth).status_code == 403
+        assert client.post(batch_url, json=[second], headers=auth).status_code == 403
+        assert client.post("/api/v1/agent/heartbeat", json=heartbeat, headers=auth).headers["x-esp-network-telemetry"] == "paused"
+        assert client.put(policy, json={"expected_revision": 1, "network_enabled": True}, headers=admin_headers).json() == {"revision": 2, "network_enabled": True}
         assert client.post(batch_url, json=[second]).status_code == 401
         assert client.post(batch_url, json=[second, second], headers=auth).status_code == 422
         batch = [{**observation, "local_port": 444}, second]

@@ -114,6 +114,12 @@ class MachineAuditSnapshot(BaseModel):
     reported_at: datetime
 
 
+class TelemetryPolicyChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    network_enabled: bool
+    expected_revision: Annotated[int, Field(ge=0, lt=2**31 - 1)]
+
+
 def credential_digest(value: str) -> bytes:
     return sha256(value.encode("utf-8")).digest()
 
@@ -147,6 +153,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
     viewer_digest = credential_digest(viewer_token) if viewer_token and len(viewer_token) >= 32 else None
     viewer_org = os.environ.get("ESP_VIEWER_ORGANIZATION_ID")
     viewer_tenant = UUID(viewer_org) if viewer_org else None
+    policy_admin = os.environ.get("ESP_POLICY_ADMIN_TOKEN")
+    policy_digest = credential_digest(policy_admin) if policy_admin and len(policy_admin) >= 32 else None
+    policy_org = os.environ.get("ESP_POLICY_ADMIN_ORGANIZATION_ID")
+    policy_tenant = UUID(policy_org) if policy_org else None
 
     def database():
         if engine is None:
@@ -159,6 +169,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
         if auth is None or not compare_digest(viewer_digest, credential_digest(auth.credentials)):
             raise unauthorized()
         return viewer_tenant
+
+    def require_policy_admin(auth: HTTPAuthorizationCredentials | None) -> UUID:
+        if policy_digest is None or policy_tenant is None or policy_digest == viewer_digest:
+            raise HTTPException(404, "Policy administration is disabled")
+        if auth is None or not compare_digest(policy_digest, credential_digest(auth.credentials)):
+            raise unauthorized()
+        return policy_tenant
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(_request: Request, _error: SQLAlchemyError):
@@ -181,10 +198,46 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   to_regprocedure('public.enroll_endpoint(bytea,uuid,text,bytea,timestamptz)') IS NOT NULL
                   AND to_regprocedure('public.record_endpoint_heartbeat(bytea,text)') IS NOT NULL
                   AND to_regclass('public.network_connection_observations') IS NOT NULL
+                  AND to_regclass('public.telemetry_policies') IS NOT NULL
             """)).scalar_one()
         if not installed:
             raise HTTPException(503, "Required database migrations are missing")
         return {"status": "ready"}
+
+    @app.get("/api/v1/admin/telemetry-policy")
+    def get_telemetry_policy(response: Response, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        tenant = require_policy_admin(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            policy = connection.execute(text("""
+                SELECT revision, network_enabled FROM public.telemetry_policies WHERE organization_id = :tenant
+            """), {"tenant": tenant}).mappings().one_or_none()
+        return dict(policy) if policy is not None else {"revision": 0, "network_enabled": True}
+
+    @app.put("/api/v1/admin/telemetry-policy")
+    def set_telemetry_policy(payload: TelemetryPolicyChange, response: Response,
+                             auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        tenant = require_policy_admin(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().begin() as connection:
+            updated = connection.execute(text("""
+                WITH changed AS (
+                    UPDATE public.telemetry_policies
+                    SET revision = revision + 1, network_enabled = :enabled, updated_at = clock_timestamp()
+                    WHERE organization_id = :tenant AND revision = :expected
+                    RETURNING revision, network_enabled
+                ), initialized AS (
+                    INSERT INTO public.telemetry_policies (organization_id, revision, network_enabled)
+                    SELECT :tenant, 1, :enabled WHERE :expected = 0
+                    ON CONFLICT (organization_id) DO NOTHING
+                    RETURNING revision, network_enabled
+                )
+                SELECT * FROM changed UNION ALL SELECT * FROM initialized
+            """), {"tenant": tenant, "enabled": payload.network_enabled,
+                    "expected": payload.expected_revision}).mappings().one_or_none()
+            if updated is None:
+                raise HTTPException(409, "Policy revision changed; reload before retrying")
+        return dict(updated)
 
     @app.post("/api/v1/agent/enroll", status_code=201)
     def enroll(payload: Enrollment, response: Response) -> EnrolledEndpoint:
@@ -264,7 +317,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
                         payload = EXCLUDED.payload
                     WHERE previous.event_type = EXCLUDED.event_type
                 """), {"summary": summary.model_dump_json(), "credential": digest, "kind": event_type})
-        return Response(status_code=204)
+            network_enabled = connection.execute(text("""
+                SELECT COALESCE(p.network_enabled, true)
+                FROM public.endpoint_credentials c
+                LEFT JOIN public.telemetry_policies p USING (organization_id)
+                WHERE c.credential_digest = :credential
+            """), {"credential": digest}).scalar_one()
+        return Response(status_code=204, headers={
+            "X-ESP-Network-Telemetry": "enabled" if network_enabled else "paused",
+        })
 
     @app.post("/api/v1/agent/network-observations", status_code=201, responses={204: {"description": "Already stored"}})
     def network_observation(
@@ -277,6 +338,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
             result = store_observation(connection, credential_digest(auth.credentials), payload)
         if result == "unauthorized":
             raise unauthorized()
+        if result == "paused":
+            raise HTTPException(403, "Network telemetry is paused by policy")
         if result == "conflict":
             raise HTTPException(409, "Observation ID already used with different data")
         return Response(status_code=201 if result == "created" else 204)
@@ -298,6 +361,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 result = store_observation(connection, digest, item)
                 if result == "unauthorized":
                     raise unauthorized()
+                if result == "paused":
+                    raise HTTPException(403, "Network telemetry is paused by policy")
                 (conflicts if result == "conflict" else accepted).append(item.observation_id)
         return {"accepted": accepted, "conflicts": conflicts}
 

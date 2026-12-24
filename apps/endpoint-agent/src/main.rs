@@ -198,16 +198,8 @@ fn monitor(
     let observations_url = server.join("/api/v1/agent/network-observations/batch")?;
     let heartbeat_url = server.join("/api/v1/agent/heartbeat")?;
     let mut delay = 60;
+    let mut network_enabled = spool.network_enabled()?;
     while !stop(Duration::ZERO) {
-        match network::collect() {
-            Ok(items) => {
-                let skipped = spool.enqueue(items)?;
-                if skipped > 0 {
-                    eprintln!("Network spool is full; skipped {skipped} new observations");
-                }
-            }
-            Err(error) => eprintln!("Snapshot unavailable: {error}"),
-        }
         let body = Heartbeat {
             agent_version: env!("CARGO_PKG_VERSION"),
             event_log_summary: eventlog::collect().ok(),
@@ -215,13 +207,46 @@ fn monitor(
             machine_audit: audit::collect(),
         };
         let mut delivered = false;
-        match client
+        let heartbeat = client
             .post(heartbeat_url.clone())
             .bearer_auth(&enrolled.credential)
             .json(&body)
-            .send()
-        {
+            .send();
+        let online = match heartbeat {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
+                let policy = match response
+                    .headers()
+                    .get("x-esp-network-telemetry")
+                    .map(|header| header.as_bytes())
+                {
+                    Some(b"enabled") => true,
+                    Some(b"paused") => false,
+                    _ => network_enabled,
+                };
+                if policy != network_enabled {
+                    spool.set_network_enabled(policy)?;
+                    network_enabled = policy;
+                }
+                true
+            }
+            Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
+                return Err("device credential rejected; monitoring stopped".into())
+            }
+            _ => false,
+        };
+        if network_enabled {
+            match network::collect() {
+                Ok(items) => {
+                    let skipped = spool.enqueue(items)?;
+                    if skipped > 0 {
+                        eprintln!("Network spool is full; skipped {skipped} new observations");
+                    }
+                }
+                Err(error) => eprintln!("Snapshot unavailable: {error}"),
+            }
+        }
+        if online {
+            if network_enabled {
                 if stop(Duration::ZERO) {
                     return Ok(());
                 }
@@ -269,11 +294,9 @@ fn monitor(
                         break;
                     }
                 }
+            } else {
+                delivered = true;
             }
-            Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
-                return Err("device credential rejected; monitoring stopped".into())
-            }
-            _ => {}
         }
         if delivered {
             delay = 60;
