@@ -21,6 +21,7 @@ def scan_report():
         "yara_sources_loaded": 2,
         "yara_sources_with_errors": 1,
         "configuration_error": False,
+        "selection_limited": False,
     }
 
 
@@ -99,6 +100,10 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         machine_audit = {
             "software": [{"name": "Test package", "version": "1"}],
             "software_truncated": False,
+            "software_changes": [{
+                "action": "installed", "software": {"name": "Test package", "version": "1"},
+                "observed_at": int(datetime.now(UTC).timestamp()),
+            }],
             "keyboard_devices": 0,
             "usb_device_nodes": 2,
             "sources": [

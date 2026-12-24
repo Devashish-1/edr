@@ -1,9 +1,16 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Software {
     name: String,
     version: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct SoftwareChange {
+    pub action: String,
+    pub software: Software,
+    pub observed_at: u64,
 }
 
 #[derive(Serialize)]
@@ -16,11 +23,44 @@ pub struct AuditSource {
 
 #[derive(Serialize)]
 pub struct MachineAudit {
-    software: Option<Vec<Software>>,
-    software_truncated: bool,
+    pub software: Option<Vec<Software>>,
+    pub software_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub software_changes: Option<Vec<SoftwareChange>>,
     keyboard_devices: Option<u32>,
     usb_device_nodes: Option<u32>,
     sources: Vec<AuditSource>,
+}
+
+#[cfg(test)]
+#[test]
+fn software_history_keeps_baseline_and_ignores_partial_samples(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let spool = crate::spool::Spool::open(None)?;
+    let mut audit = MachineAudit {
+        software: Some(vec![Software {
+            name: "Fixture".to_owned(),
+            version: "1".to_owned(),
+        }]),
+        software_truncated: false,
+        software_changes: None,
+        keyboard_devices: None,
+        usb_device_nodes: None,
+        sources: Vec::new(),
+    };
+    spool.track_software(&mut audit)?;
+    assert!(audit.software_changes.as_ref().unwrap().is_empty());
+    audit.software = Some(Vec::new());
+    audit.software_truncated = true;
+    spool.track_software(&mut audit)?;
+    assert!(audit.software_changes.as_ref().unwrap().is_empty());
+    audit.software_truncated = false;
+    spool.track_software(&mut audit)?;
+    let history = audit.software_changes.as_ref().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].action, "uninstalled");
+    assert_eq!(history[0].software.name, "Fixture");
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -108,6 +148,7 @@ mod native {
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
                 KEY_READ | access,
             ) else {
+                truncated = true;
                 continue;
             };
             available = true;
@@ -116,8 +157,12 @@ mod native {
                     truncated = true;
                     break;
                 }
-                let Ok(name) = name else { continue };
+                let Ok(name) = name else {
+                    truncated = true;
+                    continue;
+                };
                 let Ok(program) = key.open_subkey_with_flags(name, KEY_READ | access) else {
+                    truncated = true;
                     continue;
                 };
                 let Ok(name) = program.get_value::<String, _>("DisplayName") else {
@@ -213,6 +258,7 @@ mod native {
         MachineAudit {
             software,
             software_truncated,
+            software_changes: None,
             keyboard_devices: keyboard_devices(),
             usb_device_nodes: usb_device_nodes(),
             sources: SOURCES

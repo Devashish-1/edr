@@ -13,6 +13,8 @@ const MAX_TARGET: u64 = 16 * 1024 * 1024;
 const MAX_SOURCE: u64 = 2 * 1024 * 1024;
 const MAX_RULE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SOURCES: usize = 8192;
+const MAX_SCAN_FILES: usize = 256;
+const MAX_WALK_ENTRIES: usize = 4096;
 const LOCAL_RULES: &str = include_str!("../../../rules/esp-static.yar");
 
 pub struct RuleSet {
@@ -170,7 +172,10 @@ pub fn scan(target: &Path, directory: Option<&Path>) -> io::Result<serde_json::V
 #[serde(deny_unknown_fields)]
 struct ScanConfig {
     interval_minutes: u64,
+    #[serde(default)]
     targets: Vec<PathBuf>,
+    #[serde(default)]
+    directories: Vec<PathBuf>,
     yara_directory: Option<PathBuf>,
 }
 
@@ -185,6 +190,7 @@ pub struct ScanSummary {
     yara_sources_loaded: usize,
     yara_sources_with_errors: usize,
     configuration_error: bool,
+    selection_limited: bool,
 }
 
 impl ScanSummary {
@@ -196,31 +202,116 @@ impl ScanSummary {
     }
 }
 
+fn scan_paths(config: &ScanConfig) -> io::Result<(Vec<PathBuf>, bool)> {
+    use std::collections::BTreeSet;
+    let mut targets: BTreeSet<_> = config.targets.iter().cloned().collect();
+    let mut directories: Vec<_> = config
+        .directories
+        .iter()
+        .cloned()
+        .map(|path| (path, 0))
+        .collect();
+    let mut visited_entries = 0;
+    let mut limited = false;
+    while let Some((path, depth)) = directories.pop() {
+        if depth >= 16 {
+            limited = true;
+            continue;
+        }
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+            if depth == 0 {
+                return Err(io::Error::other(
+                    "A scan root is unreadable or is not a regular directory",
+                ));
+            }
+            limited = true;
+            continue;
+        }
+        let entries = match path.read_dir() {
+            Ok(entries) => entries,
+            Err(error) if depth == 0 => return Err(error),
+            Err(_) => {
+                limited = true;
+                continue;
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            if visited_entries == MAX_WALK_ENTRIES {
+                limited = true;
+                break;
+            }
+            visited_entries += 1;
+            match entry {
+                Ok(entry) => paths.push(entry.path()),
+                Err(_) => limited = true,
+            }
+        }
+        paths.sort();
+        for path in paths {
+            if targets.len() == MAX_SCAN_FILES {
+                return Ok((targets.into_iter().collect(), true));
+            }
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if !is_link(&meta) && meta.is_dir() => directories.push((path, depth + 1)),
+                Ok(meta) if !is_link(&meta) && meta.is_file() => {
+                    targets.insert(path);
+                }
+                Ok(_) => {}
+                Err(_) => limited = true,
+            }
+        }
+        if visited_entries == MAX_WALK_ENTRIES && !directories.is_empty() {
+            limited = true;
+            break;
+        }
+    }
+    Ok((targets.into_iter().collect(), limited))
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
 fn scan_schedule(config: &[u8]) -> io::Result<(ScanSummary, Duration)> {
     let config: ScanConfig = serde_json::from_slice(config)?;
     if !(5..=10_080).contains(&config.interval_minutes)
-        || !(1..=32).contains(&config.targets.len())
-        || config.targets.iter().any(|target| !target.is_absolute())
+        || !(1..=32).contains(&(config.targets.len() + config.directories.len()))
+        || config
+            .targets
+            .iter()
+            .chain(&config.directories)
+            .any(|target| !target.is_absolute())
         || config
             .yara_directory
             .as_ref()
             .is_some_and(|directory| !directory.is_absolute())
     {
         return Err(io::Error::other(
-            "Expected a 5–10080 minute interval and 1–32 absolute file paths",
+            "Expected a 5–10080 minute interval and 1–32 absolute file or folder paths",
         ));
     }
+    let (targets, selection_limited) = scan_paths(&config)?;
     let rules = RuleSet::load(config.yara_directory.as_deref())?;
     let mut scanner = rules.scanner();
     let mut summary = ScanSummary {
-        targets: config.targets.len(),
+        targets: targets.len(),
+        selection_limited,
         yara_sources_loaded: rules.sources_loaded,
         yara_sources_with_errors: rules.sources_with_errors,
         ..ScanSummary::default()
     };
     let deadline = Instant::now() + Duration::from_secs(45);
-    for target in config.targets {
+    for target in targets {
         if Instant::now() >= deadline {
+            summary.selection_limited = true;
             break;
         }
         match detect(&mut scanner, &target) {
@@ -316,6 +407,14 @@ mod tests {
             assert_eq!(summary.failed, 1);
             assert_eq!(summary.yara_hits, 1);
             assert_eq!(summary.heuristic_hits, 1);
+            let config = serde_json::json!({
+                "interval_minutes": 5,
+                "directories": [&root],
+            });
+            let (folder_summary, _) = scan_schedule(config.to_string().as_bytes())?;
+            assert_eq!(folder_summary.scanned, 1);
+            assert_eq!(folder_summary.yara_hits, 1);
+            assert!(!folder_summary.selection_limited);
             Ok(())
         })();
         if target.exists() {

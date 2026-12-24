@@ -1,8 +1,13 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::{error::Error, path::Path};
 
+use crate::audit::{MachineAudit, Software, SoftwareChange};
 use crate::network::Observation;
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 const CAPACITY: usize = 2_048;
 const BATCH: usize = 32;
@@ -27,9 +32,62 @@ impl Spool {
              );
              CREATE TABLE IF NOT EXISTS telemetry_policy (
                singleton INTEGER PRIMARY KEY CHECK (singleton = 1), network_enabled INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS software_history (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               inventory TEXT NOT NULL, history TEXT NOT NULL
              );",
         )?;
         Ok(Self(db))
+    }
+
+    pub fn track_software(&self, audit: &mut MachineAudit) -> Result<()> {
+        let saved: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT inventory, history FROM software_history WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let mut history: Vec<SoftwareChange> = match &saved {
+            Some((_, history)) => serde_json::from_str(history)?,
+            None => Vec::new(),
+        };
+        if let Some(snapshot) = audit
+            .software
+            .as_ref()
+            .filter(|_| !audit.software_truncated)
+        {
+            let current: BTreeSet<Software> = snapshot.iter().cloned().collect();
+            let previous = saved
+                .map(|(inventory, _)| serde_json::from_str::<BTreeSet<Software>>(&inventory))
+                .transpose()?;
+            if let Some(previous) = previous {
+                let observed_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                for (action, changes) in [
+                    ("installed", current.difference(&previous)),
+                    ("uninstalled", previous.difference(&current)),
+                ] {
+                    history.extend(changes.cloned().map(|software| SoftwareChange {
+                        action: action.to_owned(),
+                        software,
+                        observed_at,
+                    }));
+                }
+                let excess = history.len().saturating_sub(128);
+                history.drain(..excess);
+            }
+            self.0.execute(
+                "INSERT INTO software_history VALUES (1, ?1, ?2)
+                 ON CONFLICT (singleton) DO UPDATE SET inventory=excluded.inventory, history=excluded.history",
+                params![serde_json::to_string(&current)?, serde_json::to_string(&history)?],
+            )?;
+            audit.software_changes = Some(history);
+        } else if saved.is_some() {
+            audit.software_changes = Some(history);
+        }
+        Ok(())
     }
 
     pub fn network_enabled(&self) -> Result<bool> {

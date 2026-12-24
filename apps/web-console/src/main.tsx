@@ -38,6 +38,7 @@ type Endpoint = {
     yara_sources_loaded: number;
     yara_sources_with_errors: number;
     configuration_error: boolean;
+    selection_limited?: boolean;
   } | null;
   protection?: { antivirus: ProtectionHealth; firewall: ProtectionHealth } | null;
   protection_reported_at?: string | null;
@@ -57,6 +58,7 @@ type AuditSnapshot = {
   audit: {
     software: { name: string; version: string }[] | null;
     software_truncated: boolean;
+    software_changes?: { action: "installed" | "uninstalled"; software: { name: string; version: string }; observed_at: number }[] | null;
     keyboard_devices: number | null;
     usb_device_nodes: number | null;
     sources: AuditSource[];
@@ -272,6 +274,17 @@ function AuditDetails({ token, endpoint, category }: { token: string; endpoint: 
   const definition = auditCategories[category];
   if (!definition) return null;
   return <><p className="muted">{definition.description}</p>
+    {category === "installs" && <>
+      <h4>Registered software changes</h4>
+      <p className="muted">Changes observed between machine-wide inventory samples. An upgrade can appear as an uninstall and an install. Times are when the agent noticed the change.</p>
+      {audit.software_changes == null ? <p>No software change baseline reported.</p> : !audit.software_changes.length ?
+        <p>No changes observed since monitoring started.</p> : <div className="table-wrap"><table>
+          <thead><tr><th>Observed</th><th>Change</th><th>Application</th><th>Version</th></tr></thead>
+          <tbody>{[...audit.software_changes].reverse().map(({ action, software, observed_at }, index) =>
+            <tr key={index}><td>{new Date(observed_at * 1000).toLocaleString()}</td>
+              <td>{action === "installed" ? "Installed" : "Uninstalled"}</td><td>{software.name}</td><td>{software.version || "Not registered"}</td></tr>)}</tbody>
+        </table></div>}
+    </>}
     {category === "usb" && <dl className="metrics"><div><dt>Present USB device nodes</dt>
       <dd>{audit.usb_device_nodes ?? "Unavailable"}</dd></div></dl>}
     <p>Events counted over the preceding hour, capped at 100 per source.</p>
@@ -328,6 +341,7 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
       const completed = new Date(scan.completed_at * 1000).toLocaleString();
       content = scan.configuration_error ? <p role="alert">Scan could not start at {completed}. Check the endpoint scan configuration and rule directory.</p> :
         <><p className="muted">Last scheduled run: {completed}. Matches and heuristic signals require review.</p>
+          {scan.selection_limited && <p>Scan coverage was partial: a folder, file-count, or time limit was reached, or part of a folder could not be read.</p>}
           <dl className="metrics">
             <div><dt>Files scanned</dt><dd>{scan.scanned} / {scan.targets}</dd></div>
             <div><dt>Failed or skipped</dt><dd>{scan.failed}</dd></div>

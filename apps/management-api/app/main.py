@@ -52,6 +52,13 @@ class InstalledSoftware(BaseModel):
     version: Annotated[str, StringConstraints(max_length=64)]
 
 
+class SoftwareChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["installed", "uninstalled"]
+    software: InstalledSoftware
+    observed_at: Annotated[int, Field(strict=True, ge=0, le=253402300799)]
+
+
 class WindowsAuditEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: Annotated[int, Field(strict=True, ge=0, le=65535)]
@@ -78,6 +85,7 @@ class MachineAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     software: Annotated[list[InstalledSoftware], Field(max_length=256)] | None
     software_truncated: bool
+    software_changes: Annotated[list[SoftwareChange], Field(max_length=128)] | None = None
     keyboard_devices: Annotated[int, Field(strict=True, ge=0, le=2048)] | None
     usb_device_nodes: Annotated[int, Field(strict=True, ge=0, le=131072)] | None
     sources: Annotated[list[AuditSource], Field(max_length=8)]
@@ -89,7 +97,7 @@ class MachineAudit(BaseModel):
         return self
 
 
-ScanCount = Annotated[int, Field(strict=True, ge=0, le=32)]
+ScanCount = Annotated[int, Field(strict=True, ge=0, le=256)]
 RuleSourceCount = Annotated[int, Field(strict=True, ge=0, le=8193)]
 
 
@@ -104,6 +112,7 @@ class FileScanSummary(BaseModel):
     yara_sources_loaded: RuleSourceCount
     yara_sources_with_errors: RuleSourceCount
     configuration_error: Annotated[bool, Field(strict=True)]
+    selection_limited: Annotated[bool, Field(strict=True)] = False
 
     @model_validator(mode="after")
     def validate_totals(self):
@@ -112,8 +121,8 @@ class FileScanSummary(BaseModel):
         if self.configuration_error:
             if self.targets or self.yara_sources_loaded or self.yara_sources_with_errors:
                 raise ValueError("A configuration error cannot report scanned targets or rule sources")
-        elif not self.targets or not self.yara_sources_loaded:
-            raise ValueError("A scan must report targets and at least one rule source")
+        elif not self.yara_sources_loaded:
+            raise ValueError("A scan must report at least one rule source")
         if self.yara_sources_loaded + self.yara_sources_with_errors > 8193:
             raise ValueError("Too many rule sources")
         return self

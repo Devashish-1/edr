@@ -253,11 +253,17 @@ fn monitor(
     let mut scans = file_detection::ScanSchedule::new(scan_config);
     while !stop(Duration::ZERO) {
         scans.poll();
+        let mut machine_audit = audit::collect();
+        if let Some(audit) = &mut machine_audit {
+            if let Err(error) = spool.track_software(audit) {
+                eprintln!("Software history unavailable: {error}");
+            }
+        }
         let body = Heartbeat {
             agent_version: env!("CARGO_PKG_VERSION"),
             event_log_summary: eventlog::collect().ok(),
             machine_health: health::collect().ok(),
-            machine_audit: audit::collect(),
+            machine_audit,
             file_scan: scans.pending.as_ref(),
             protection: protection::collect(),
         };
