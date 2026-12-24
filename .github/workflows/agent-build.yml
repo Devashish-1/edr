@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/endpoint-agent/**'
       - 'apps/endpoint-desktop/**'
+      - 'tests/integration/windows-scan-smoke.mjs'
       - 'installer/windows/**'
       - '.github/workflows/agent-build.yml'
 jobs:
@@ -19,6 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Scan harmless Windows fixtures
+        run: node tests/integration/windows-scan-smoke.mjs
       - name: Build Tauri desktop frontend
         working-directory: apps/endpoint-desktop
         run: |

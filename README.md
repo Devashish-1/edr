@@ -27,6 +27,10 @@ The separate Tauri build in `apps/endpoint-desktop` shows the local `ESPAgent` s
 
 On a Windows build host with the MSVC Rust toolchain and WebView2, run `npm ci`, then `npm run build` from `apps/endpoint-desktop`. Run `cargo build --locked --release --manifest-path src-tauri/Cargo.toml` to build the executable in `src-tauri/target/release`. The agent Setup currently installs the service only; the desktop executable is a separate build artifact.
 
+## Local SHA-256 signature scan
+
+Run `esp-agent.exe --scan-file <signatures.json> <file>` with a manifest from a trusted administrator. The manifest is a JSON array of objects with `sha256` (64 hexadecimal digits) and `name` (a short label). The scanner reads one regular file up to 128 MiB and a manifest up to 1 MiB; it does not execute, upload, or quarantine the file. The JSON report distinguishes `signature_match` from `no_signature_match`. A no-match is not a clean verdict. Check the process exit code for input and scan failures; exit zero means the scan produced a report, not that the file is safe. This local command does not download or authenticate signature updates.
+
 ## Central monitoring across networks
 
 ### Organization-wide network telemetry policy

@@ -7,6 +7,7 @@ mod audit;
 mod eventlog;
 mod health;
 mod network;
+mod scan;
 #[cfg(windows)]
 mod service;
 mod spool;
@@ -120,6 +121,24 @@ fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--scan-file")) {
+        let manifest = args
+            .next()
+            .ok_or("usage: --scan-file <manifest.json> <file>")?;
+        let target = args
+            .next()
+            .ok_or("usage: --scan-file <manifest.json> <file>")?;
+        if args.next().is_some() {
+            return Err("usage: --scan-file <manifest.json> <file>".into());
+        }
+        let report = scan::scan_file(
+            std::path::Path::new(&manifest),
+            std::path::Path::new(&target),
+        )?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
     #[cfg(windows)]
     match env::args().nth(1).as_deref() {
         Some("--service") => return service::dispatch(),
