@@ -6,6 +6,7 @@ use crate::network::Observation;
 
 const CAPACITY: usize = 2_048;
 const BATCH: usize = 32;
+const REJECTION_HISTORY: usize = 128;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub struct Spool(Connection);
@@ -20,6 +21,9 @@ impl Spool {
             "PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS pending (
                sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS rejected (
+               sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE
              );",
         )?;
         Ok(Self(db))
@@ -54,16 +58,37 @@ impl Spool {
         .collect()
     }
 
-    pub fn acknowledge(&mut self, sent: &[(String, Value)], accepted: &[String]) -> Result<()> {
-        if accepted
-            .iter()
-            .any(|id| !sent.iter().any(|(sent_id, _)| sent_id == id))
-        {
-            return Err("server acknowledgment references an observation outside the batch".into());
+    pub fn acknowledge(
+        &mut self,
+        sent: &[(String, Value)],
+        accepted: &[String],
+        conflicts: &[String],
+    ) -> Result<()> {
+        let mut remaining: std::collections::HashSet<_> = sent.iter().map(|(id, _)| id).collect();
+        for id in accepted.iter().chain(conflicts) {
+            if !remaining.remove(id) {
+                return Err(
+                    "server acknowledgment contains a duplicate or unknown observation ID".into(),
+                );
+            }
+        }
+        if !remaining.is_empty() {
+            return Err("server acknowledgment omitted observations".into());
         }
         let tx = self.0.transaction()?;
-        for id in accepted {
+        for id in conflicts {
+            tx.execute("INSERT OR IGNORE INTO rejected (id) VALUES (?1)", [id])?;
+        }
+        for id in accepted.iter().chain(conflicts) {
             tx.execute("DELETE FROM pending WHERE id=?1", [id])?;
+        }
+        if !conflicts.is_empty() {
+            tx.execute(
+                "DELETE FROM rejected WHERE sequence IN (
+                   SELECT sequence FROM rejected ORDER BY sequence DESC LIMIT -1 OFFSET ?1
+                 )",
+                [REJECTION_HISTORY],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -89,10 +114,18 @@ mod tests {
             let mut spool = Spool::open(Some(&path))?;
             let batch = spool.pending()?;
             assert_eq!(batch.len(), 2);
-            assert!(spool.acknowledge(&batch, &["unknown".into()]).is_err());
+            assert!(spool.acknowledge(&batch, &["unknown".into()], &[]).is_err());
+            assert!(spool.acknowledge(&batch, &["first".into()], &[]).is_err());
+            assert!(spool
+                .acknowledge(&batch, &["first".into()], &["first".into()])
+                .is_err());
             assert_eq!(spool.pending()?.len(), 2);
-            spool.acknowledge(&batch, &["first".into()])?;
-            assert_eq!(spool.pending()?[0].0, "second");
+            spool.acknowledge(&batch, &["first".into()], &["second".into()])?;
+            assert!(spool.pending()?.is_empty());
+            let rejected: String = spool
+                .0
+                .query_row("SELECT id FROM rejected", [], |row| row.get(0))?;
+            assert_eq!(rejected, "second");
             Ok(())
         })();
         std::fs::remove_file(path)?;

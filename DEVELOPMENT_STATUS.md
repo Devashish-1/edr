@@ -88,3 +88,9 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
 - Ran the elevated silent installer on the existing Windows workstation: exit code 0, encrypted enrollment state unchanged, installed executable matches the release hash, and `ESPAgent` is running. Eight Rust tests and the optimized executable and installer builds passed. Failure rollback, power-loss recovery, downgrade refusal, and clean install/uninstall have not been exercised locally.
 - Updated the Windows build workflow to produce a package hash manifest and exercise a clean install/uninstall on a disposable runner. The new CI steps have not run yet. No cloud deployment was changed.
 - Remaining Batch 02 scope: Tauri desktop and authenticated local IPC; administrator identity/RBAC, policy rollout and typed tasks; advanced telemetry processing; installer signing and broader lifecycle verification. The existing staging telemetry remains active; these unfinished features are not enabled by the installer upgrade.
+
+### Batch 02 continuation
+
+- Clean silent install and uninstall passed on the disposable Windows runner in [CI run 51537254367](https://github.com/Devashish-1/edr/actions/runs/51537254367). Setup left the unenrolled service stopped and manual, with no enrollment state created, and uninstall removed the service and binary.
+- Added the first read-only Tauri desktop surface. It reads Windows Service Control Manager status with query-only access and requires no cloud connection or device credential. It does not report enrollment, protection status, or telemetry delivery as inferred from the service state.
+- Agent 0.2.5 applies a batch response only if it accounts for every sent ID exactly once. Explicit terminal conflicts no longer block the queue; up to 128 rejected IDs are retained locally without their payloads. Invalid, partial, and missing responses retain the whole pending batch. SQLite tests cover these cases.
