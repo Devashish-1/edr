@@ -84,6 +84,7 @@ async function until(get, label, attempts = 60) {
 try {
   const migrations = path.join(root, "database", "migrations");
   for (const name of (await readdir(migrations)).filter((file) => file.endsWith(".sql")).sort()) {
+    if (process.env.ESP_TEST_PRE_POLICY_SCHEMA === "1" && name >= "0005") continue;
     await db.exec(await readFile(path.join(migrations, name), "utf8"));
   }
   await db.query("INSERT INTO organizations (id, name) VALUES ($1, 'Local smoke test')", [organization]);
@@ -109,6 +110,7 @@ print(link)
         ...process.env, ESP_DATABASE_URL: "postgresql+psycopg://postgres@127.0.0.1:55439/postgres?sslmode=disable",
         ESP_VIEWER_ORGANIZATION_ID: organization, ESP_VIEWER_TOKEN: viewer,
         ESP_POLICY_ADMIN_ORGANIZATION_ID: organization, ESP_POLICY_ADMIN_TOKEN: policyAdmin,
+        ESP_TELEMETRY_POLICY_ENABLED: verifyPolicy ? "1" : "0",
         ESP_CONSOLE_DIR: path.join(root, "apps", "web-console", "dist"),
       },
     });

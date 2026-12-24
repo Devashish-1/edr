@@ -40,20 +40,21 @@ class NetworkObservation(BaseModel):
 
 
 def store_observation(
-    db: Connection, digest: bytes, observation: NetworkObservation
+    db: Connection, digest: bytes, observation: NetworkObservation, *, policy_enabled: bool
 ) -> Literal["created", "duplicate", "conflict", "unauthorized", "paused"]:
     identity = db.execute(text("""
-        SELECT c.organization_id, c.endpoint_id, COALESCE(p.network_enabled, true) AS network_enabled
+        SELECT c.organization_id, c.endpoint_id
         FROM public.endpoint_credentials c
         JOIN public.endpoints e ON (e.organization_id, e.id) = (c.organization_id, c.endpoint_id)
-        LEFT JOIN public.telemetry_policies p ON p.organization_id = c.organization_id
         WHERE c.credential_digest = :digest AND c.revoked_at IS NULL
           AND e.revoked_at IS NULL AND c.expires_at > clock_timestamp()
         FOR SHARE OF c, e
     """), {"digest": digest}).one_or_none()
     if identity is None:
         return "unauthorized"
-    if not identity.network_enabled:
+    if policy_enabled and db.execute(text("""
+        SELECT network_enabled FROM public.telemetry_policies WHERE organization_id = :organization
+    """), {"organization": identity.organization_id}).scalar_one_or_none() is False:
         return "paused"
 
     values = observation.model_dump()

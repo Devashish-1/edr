@@ -157,6 +157,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     policy_digest = credential_digest(policy_admin) if policy_admin and len(policy_admin) >= 32 else None
     policy_org = os.environ.get("ESP_POLICY_ADMIN_ORGANIZATION_ID")
     policy_tenant = UUID(policy_org) if policy_org else None
+    policy_enabled = os.environ.get("ESP_TELEMETRY_POLICY_ENABLED") == "1"
 
     def database():
         if engine is None:
@@ -171,7 +172,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         return viewer_tenant
 
     def require_policy_admin(auth: HTTPAuthorizationCredentials | None) -> UUID:
-        if policy_digest is None or policy_tenant is None or policy_digest == viewer_digest:
+        if not policy_enabled or policy_digest is None or policy_tenant is None or policy_digest == viewer_digest:
             raise HTTPException(404, "Policy administration is disabled")
         if auth is None or not compare_digest(policy_digest, credential_digest(auth.credentials)):
             raise unauthorized()
@@ -198,8 +199,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   to_regprocedure('public.enroll_endpoint(bytea,uuid,text,bytea,timestamptz)') IS NOT NULL
                   AND to_regprocedure('public.record_endpoint_heartbeat(bytea,text)') IS NOT NULL
                   AND to_regclass('public.network_connection_observations') IS NOT NULL
-                  AND to_regclass('public.telemetry_policies') IS NOT NULL
-            """)).scalar_one()
+                  AND (NOT :policy_enabled OR to_regclass('public.telemetry_policies') IS NOT NULL)
+            """), {"policy_enabled": policy_enabled}).scalar_one()
         if not installed:
             raise HTTPException(503, "Required database migrations are missing")
         return {"status": "ready"}
@@ -317,15 +318,16 @@ def create_app(database_url: str | None = None) -> FastAPI:
                         payload = EXCLUDED.payload
                     WHERE previous.event_type = EXCLUDED.event_type
                 """), {"summary": summary.model_dump_json(), "credential": digest, "kind": event_type})
-            network_enabled = connection.execute(text("""
-                SELECT COALESCE(p.network_enabled, true)
-                FROM public.endpoint_credentials c
-                LEFT JOIN public.telemetry_policies p USING (organization_id)
-                WHERE c.credential_digest = :credential
-            """), {"credential": digest}).scalar_one()
-        return Response(status_code=204, headers={
-            "X-ESP-Network-Telemetry": "enabled" if network_enabled else "paused",
-        })
+            headers = {}
+            if policy_enabled:
+                network_enabled = connection.execute(text("""
+                    SELECT COALESCE(p.network_enabled, true)
+                    FROM public.endpoint_credentials c
+                    LEFT JOIN public.telemetry_policies p USING (organization_id)
+                    WHERE c.credential_digest = :credential
+                """), {"credential": digest}).scalar_one()
+                headers["X-ESP-Network-Telemetry"] = "enabled" if network_enabled else "paused"
+        return Response(status_code=204, headers=headers)
 
     @app.post("/api/v1/agent/network-observations", status_code=201, responses={204: {"description": "Already stored"}})
     def network_observation(
@@ -335,7 +337,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         if auth is None or not 32 <= len(auth.credentials) <= 256:
             raise unauthorized()
         with database().begin() as connection:
-            result = store_observation(connection, credential_digest(auth.credentials), payload)
+            result = store_observation(connection, credential_digest(auth.credentials), payload, policy_enabled=policy_enabled)
         if result == "unauthorized":
             raise unauthorized()
         if result == "paused":
@@ -358,7 +360,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         conflicts: list[UUID] = []
         with database().begin() as connection:
             for item in payload:
-                result = store_observation(connection, digest, item)
+                result = store_observation(connection, digest, item, policy_enabled=policy_enabled)
                 if result == "unauthorized":
                     raise unauthorized()
                 if result == "paused":

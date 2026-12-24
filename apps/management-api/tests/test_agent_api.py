@@ -46,6 +46,7 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
     monkeypatch.setenv("ESP_VIEWER_ORGANIZATION_ID", str(tenant))
     admin = token_urlsafe(32)
     monkeypatch.setenv("ESP_POLICY_ADMIN_TOKEN", admin)
+    monkeypatch.setenv("ESP_TELEMETRY_POLICY_ENABLED", "1")
     monkeypatch.setenv("ESP_POLICY_ADMIN_ORGANIZATION_ID", str(tenant))
     engine = create_engine(url, hide_parameters=True)
     with engine.begin() as db:
