@@ -1,0 +1,38 @@
+name: Staging HTTPS smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/staging-https.yml
+
+permissions: {}
+
+jobs:
+  public-https:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API: https://esp-management-api.onrender.com
+      CONSOLE: https://edr-eosin.vercel.app
+    steps:
+      - name: Check staging from an independent network
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 60 --retry 2 "$API/health/ready" |
+            jq -e '.status == "ready"'
+          curl --fail --silent --show-error --max-time 30 "$CONSOLE/" > "$RUNNER_TEMP/esp-console.html"
+          grep -qF 'ESP Endpoint Inventory' "$RUNNER_TEMP/esp-console.html"
+          status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            "$API/api/v1/fleet/overview")
+          test "$status" = 401
+          curl --fail --silent --show-error --max-time 30 --dump-header "$RUNNER_TEMP/esp-cors.txt" \
+            --output /dev/null --request OPTIONS \
+            --header "Origin: $CONSOLE" \
+            --header 'Access-Control-Request-Method: GET' \
+            --header 'Access-Control-Request-Headers: Authorization' \
+            "$API/api/v1/fleet/overview"
+          tr -d '\r' < "$RUNNER_TEMP/esp-cors.txt" |
+            grep -ixF "access-control-allow-origin: $CONSOLE"
