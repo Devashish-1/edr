@@ -93,4 +93,13 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
 
 - Clean silent install and uninstall passed on the disposable Windows runner in [CI run 51537254367](https://github.com/Devashish-1/edr/actions/runs/51537254367). Setup left the unenrolled service stopped and manual, with no enrollment state created, and uninstall removed the service and binary.
 - Added the first read-only Tauri desktop surface. It reads Windows Service Control Manager status with query-only access and requires no cloud connection or device credential. It does not report enrollment, protection status, or telemetry delivery as inferred from the service state.
+- [CI run 51537645394](https://github.com/Devashish-1/edr/actions/runs/51537645394) built the native desktop executable and used it to verify the stopped service after clean setup, then passed the clean uninstall. The desktop window was not exercised in that headless run.
 - Agent 0.2.5 applies a batch response only if it accounts for every sent ID exactly once. Explicit terminal conflicts no longer block the queue; up to 128 rejected IDs are retained locally without their payloads. Invalid, partial, and missing responses retain the whole pending batch. SQLite tests cover these cases.
+- The 0.2.5 local smoke test confirmed seed enrollment, 32 real socket observations, Windows audit status, and replay of the same 32 IDs after a deliberately dropped acknowledgment. Production was not modified.
+
+### Batch 02 policy checkpoint
+
+- Added an organization-scoped pause/resume setting for socket telemetry, with a separate policy administrator credential and optimistic revision checks. The backend refuses new network ingest while paused. Updated agents receive the setting in the authenticated heartbeat response and retain it in SQLite, including across restarts. Heartbeat, machine health and Windows audit remain independent of the setting.
+- The disposable database passed four SQL integration scripts and three API tests, including viewer and agent authorization rejection, stale write rejection, and response/ingest behavior while paused. Eight Rust tests passed, including persistence of the paused state across a queue reopen.
+- The real Windows loopback smoke run reported machine health with zero network observations while paused; after the administrator resumed telemetry, the same agent reported 32 socket observations on a later heartbeat cycle.
+- Not applied to the hosted database. Hosted rollout needs migration 0005 and API role grants first. This checkpoint does not implement policy assignment, a policy dashboard, typed administrative tasks, or the complete Batch 02 policy/telemetry scope.

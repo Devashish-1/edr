@@ -29,6 +29,12 @@ On a Windows build host with the MSVC Rust toolchain and WebView2, run `npm ci`,
 
 ## Central monitoring across networks
 
+### Organization-wide network telemetry policy
+
+Apply `0005_telemetry_policy.sql` before starting this backend. Give the API database role `SELECT, INSERT, UPDATE` on `public.telemetry_policies`. To enable policy administration, configure a dedicated `ESP_POLICY_ADMIN_TOKEN` (at least 32 random characters, different from the viewer token) and `ESP_POLICY_ADMIN_ORGANIZATION_ID`. Without both, the administrator routes are disabled. This is a scoped staging credential, not a full administrator identity system.
+
+With the policy credential, `GET /api/v1/admin/telemetry-policy` returns the current revision. `PUT` to the same path with `{"network_enabled":false,"expected_revision":0}` pauses network telemetry if revision 0 is still current. Use `true` and the latest revision to resume. The backend rejects stale writes and stops accepting socket uploads while paused. An updated agent receives the flag on its next heartbeat, persists it in its queue database, and stops sampling and uploading sockets. Existing queued samples remain queued until resumed. Heartbeat, Windows audit, and machine health continue during the pause. No dashboard button is provided yet.
+
 Agent 0.2.2 and later send socket observations through the authenticated batch API. The Windows service keeps up to 2,048 pending observations in a protected SQLite directory beside the binary. Foreground monitoring uses memory unless `ESP_EVENT_SPOOL` points to a private writable file. An interrupted upload is retried; the server can acknowledge records it already stored. Fresh service registration prepares the queue directory. If you replace just the binary in an existing service installation, run `--prepare-spool` elevated before restarting the service.
 
 On a Windows test endpoint you administer, run the Rust executable with `--check-local` to query and print aggregate counts without enrolling or uploading anything. To enable central collection, run it with `--monitor-network` and provide an unused short-lived enrollment token as above. The foreground process calls the native Windows IP Helper API every 60 seconds and sends up to eight observations per TCP/UDP × IPv4/IPv6 table. Records contain socket addresses and ports, protocol, PID, and collection time. It does not capture packets, DNS names, or connection history between samples.

@@ -21,6 +21,8 @@ const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 55439, maxC
 const organization = randomUUID();
 const group = randomUUID();
 const viewer = randomBytes(32).toString("base64url");
+const policyAdmin = randomBytes(32).toString("base64url");
+const verifyPolicy = process.env.ESP_TEST_POLICY === "1";
 const origin = "http://127.0.0.1:58080/";
 const children = [];
 const spoolDir = await mkdtemp(path.join(tmpdir(), "esp-smoke-spool-"));
@@ -106,6 +108,7 @@ print(link)
       env: {
         ...process.env, ESP_DATABASE_URL: "postgresql+psycopg://postgres@127.0.0.1:55439/postgres?sslmode=disable",
         ESP_VIEWER_ORGANIZATION_ID: organization, ESP_VIEWER_TOKEN: viewer,
+        ESP_POLICY_ADMIN_ORGANIZATION_ID: organization, ESP_POLICY_ADMIN_TOKEN: policyAdmin,
         ESP_CONSOLE_DIR: path.join(root, "apps", "web-console", "dist"),
       },
     });
@@ -123,6 +126,15 @@ print(link)
       proxy.listen(0, "127.0.0.1", resolve);
     });
   }
+  const setNetworkPolicy = async (revision, enabled) => {
+    const response = await fetch(new URL("api/v1/admin/telemetry-policy", origin), {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + policyAdmin, "Content-Type": "application/json" },
+      body: JSON.stringify({ expected_revision: revision, network_enabled: enabled }),
+    });
+    if (!response.ok) throw new Error(`Policy update failed: ${response.status}`);
+  };
+  if (verifyPolicy) await setNetworkPolicy(0, false);
   const agentOrigin = simulateLostAck ? `http://127.0.0.1:${proxy.address().port}/` : origin;
   const agent = start(path.join(root, "apps", "endpoint-agent", "target", "release", "esp-agent.exe"), ["--monitor-network"], {
     stdio: ["pipe", "inherit", "inherit"],
@@ -131,6 +143,17 @@ print(link)
   });
   agent.stdin.end(new URL(seedLink.pathname + seedLink.hash, agentOrigin).href + "\n");
   const headers = { Authorization: "Bearer " + viewer };
+  if (verifyPolicy) {
+    await until(async () => {
+      const response = await fetch(new URL("api/v1/endpoints", origin), { headers });
+      return (await response.json())[0]?.machine_health;
+    }, "heartbeat while network policy is paused");
+    await pause(1_000);
+    const response = await fetch(new URL("api/v1/network-observations", origin), { headers });
+    if (!response.ok || (await response.json()).length !== 0) throw new Error("Paused agent uploaded socket observations");
+    console.log("PASS: real Windows agent sent machine health while network telemetry was paused");
+    await setNetworkPolicy(1, true);
+  }
   const [endpoint, observations] = await until(async () => {
     if (agent.exitCode !== null) throw new Error("Agent exited before reporting telemetry");
     const [fleet, network] = await Promise.all([
@@ -140,7 +163,7 @@ print(link)
     const [endpoints, rows] = await Promise.all([fleet.json(), network.json()]);
     const first = endpoints[0];
     return first?.status === "online" && first.event_log_summary && first.machine_health && rows.length > 0 ? [first, rows] : null;
-  }, "real Windows heartbeat, event counts, machine health and socket records", simulateLostAck ? 180 : 60);
+  }, "real Windows heartbeat, event counts, machine health and socket records", simulateLostAck || verifyPolicy ? 180 : 60);
   const replay = await fetch(new URL("api/v1/agent/enroll", origin), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
