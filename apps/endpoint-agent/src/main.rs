@@ -8,6 +8,7 @@ mod eventlog;
 mod file_detection;
 mod health;
 mod network;
+mod protection;
 mod scan;
 #[cfg(windows)]
 mod service;
@@ -37,6 +38,8 @@ struct Heartbeat<'a> {
     machine_audit: Option<audit::MachineAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file_scan: Option<&'a file_detection::ScanSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<protection::ProtectionStatus>,
 }
 
 fn server_url(value: &str) -> Result<Url, Box<dyn Error>> {
@@ -126,6 +129,13 @@ fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--protection-status")) {
+        if args.next().is_some() {
+            return Err("usage: --protection-status".into());
+        }
+        println!("{}", serde_json::to_string(&protection::collect())?);
+        return Ok(());
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--detect-file")) {
         let usage = "usage: --detect-file <file> [yara-directory]";
         let target = args.next().ok_or(usage)?;
@@ -200,6 +210,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             machine_health: None,
             machine_audit: None,
             file_scan: None,
+            protection: None,
         })
         .send()?;
     if heartbeat.status() != StatusCode::NO_CONTENT {
@@ -248,6 +259,7 @@ fn monitor(
             machine_health: health::collect().ok(),
             machine_audit: audit::collect(),
             file_scan: scans.pending.as_ref(),
+            protection: protection::collect(),
         };
         let mut delivered = false;
         let heartbeat = client

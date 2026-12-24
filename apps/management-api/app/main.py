@@ -119,6 +119,15 @@ class FileScanSummary(BaseModel):
         return self
 
 
+ProtectionHealth = Literal["healthy", "needs_attention", "snoozed", "not_monitored", "unavailable"]
+
+
+class ProtectionStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    antivirus: ProtectionHealth
+    firewall: ProtectionHealth
+
+
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_version: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
@@ -126,6 +135,7 @@ class Heartbeat(BaseModel):
     machine_health: MachineHealth | None = None
     machine_audit: MachineAudit | None = None
     file_scan: FileScanSummary | None = None
+    protection: ProtectionStatus | None = None
 
 
 class EndpointSummary(BaseModel):
@@ -139,6 +149,8 @@ class EndpointSummary(BaseModel):
     machine_health: MachineHealth | None
     machine_health_reported_at: datetime | None
     file_scan: FileScanSummary | None = None
+    protection: ProtectionStatus | None = None
+    protection_reported_at: datetime | None = None
 
 
 class MachineAuditSnapshot(BaseModel):
@@ -331,6 +343,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 ("windows_machine_health", payload.machine_health),
                 ("windows_machine_audit", payload.machine_audit),
                 ("endpoint_file_scan", payload.file_scan),
+                ("windows_protection_status", payload.protection),
             ):
                 if summary is None:
                     continue
@@ -344,6 +357,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                            CASE WHEN :kind = 'windows_event_log_summary' THEN endpoint_id
                                 WHEN :kind = 'windows_machine_audit' THEN '00000000-0000-0000-0000-000000000002'::uuid
                                 WHEN :kind = 'endpoint_file_scan' THEN '00000000-0000-0000-0000-000000000003'::uuid
+                                WHEN :kind = 'windows_protection_status' THEN '00000000-0000-0000-0000-000000000004'::uuid
                                 ELSE '00000000-0000-0000-0000-000000000001'::uuid END,
                            :kind, clock_timestamp(), CAST(:summary AS jsonb)
                     FROM public.endpoint_credentials WHERE credential_digest = :credential
@@ -440,6 +454,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     logs.payload AS event_log_summary, logs.received_at AS event_log_reported_at,
                     health.payload AS machine_health, health.received_at AS machine_health_reported_at,
                     scans.payload AS file_scan,
+                    protection.payload AS protection, protection.received_at AS protection_reported_at,
                     CASE WHEN e.revoked_at IS NOT NULL THEN 'revoked'
                          WHEN h.received_at IS NULL THEN 'never seen'
                          WHEN h.received_at >= now() - interval '3 minutes' THEN 'online'
@@ -457,6 +472,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   ON (scans.organization_id, scans.endpoint_id) = (e.organization_id, e.id)
                  AND scans.event_id = '00000000-0000-0000-0000-000000000003'::uuid
                  AND scans.event_type = 'endpoint_file_scan'
+                LEFT JOIN public.endpoint_events protection
+                  ON (protection.organization_id, protection.endpoint_id) = (e.organization_id, e.id)
+                 AND protection.event_id = '00000000-0000-0000-0000-000000000004'::uuid
+                 AND protection.event_type = 'windows_protection_status'
                 WHERE e.organization_id = :tenant
                   AND (:search = '' OR strpos(lower(e.hostname), :search) > 0
                                       OR strpos(e.id::text, :search) > 0)

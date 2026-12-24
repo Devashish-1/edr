@@ -10,6 +10,16 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [checked, setChecked] = useState<Date | null>(null);
+  const [protectionError, setProtectionError] = useState<string | null>(null);
+
+  async function openProtection(area: "antivirus" | "firewall") {
+    try {
+      await invoke("open_windows_protection", { area });
+      setProtectionError(null);
+    } catch (failure) {
+      setProtectionError(typeof failure === "string" ? failure : "Could not open Windows Security.");
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -44,6 +54,15 @@ function App() {
         <div><dt>Last checked</dt><dd>{checked?.toLocaleTimeString()}</dd></div>
       </dl>}
       <p className="muted">This view works offline. A running service does not confirm enrollment or delivery to the management server.</p>
+    </section>
+    <section aria-labelledby="protection-heading">
+      <h2 id="protection-heading">Manage local protection</h2>
+      <div className="protection-actions">
+        <button onClick={() => void openProtection("antivirus")}>Virus &amp; ransomware settings</button>
+        <button onClick={() => void openProtection("firewall")}>Firewall settings</button>
+      </div>
+      {protectionError && <p role="alert">{protectionError}</p>}
+      <p className="muted">Settings open in Windows Security. Your organization’s policy may limit changes.</p>
     </section>
   </main>;
 }

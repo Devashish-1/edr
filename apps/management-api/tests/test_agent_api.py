@@ -32,6 +32,10 @@ def test_invalid_scan_summary_is_rejected(monkeypatch):
                 "agent_version": "1", "file_scan": {**scan_report(), **invalid},
             })
             assert response.status_code == 422
+        assert client.post("/api/v1/agent/heartbeat", json={
+            "agent_version": "1",
+            "protection": {"antivirus": "definitely_secure", "firewall": "healthy"},
+        }).status_code == 422
 
 
 def test_health_without_database(monkeypatch):
@@ -104,7 +108,11 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
             ],
         }
         file_scan = scan_report()
-        heartbeat = {"agent_version": "1", "machine_audit": machine_audit, "file_scan": file_scan}
+        protection = {"antivirus": "healthy", "firewall": "not_monitored"}
+        heartbeat = {
+            "agent_version": "1", "machine_audit": machine_audit,
+            "file_scan": file_scan, "protection": protection,
+        }
         assert client.post("/api/v1/agent/heartbeat", json=heartbeat, headers=auth).status_code == 204
         assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth).status_code == 204
         bad_source = {"source": "file_shares", "state": "access_denied", "count": 0, "recent": []}
@@ -122,6 +130,8 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert visible.status_code == 200
         assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
         assert visible.json()[0]["file_scan"] == file_scan
+        assert visible.json()[0]["protection"] == protection
+        assert visible.json()[0]["protection_reported_at"]
         device = enrolled.json()["endpoint_id"]
         audit_route = f"/api/v1/endpoints/{device}/audit"
         assert client.get(audit_route, headers=auth).status_code == 401

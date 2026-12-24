@@ -39,6 +39,18 @@ type Endpoint = {
     yara_sources_with_errors: number;
     configuration_error: boolean;
   } | null;
+  protection?: { antivirus: ProtectionHealth; firewall: ProtectionHealth } | null;
+  protection_reported_at?: string | null;
+};
+
+type ProtectionHealth = "healthy" | "needs_attention" | "snoozed" | "not_monitored" | "unavailable";
+
+const protectionHealthLabels: Record<ProtectionHealth, string> = {
+  healthy: "Healthy",
+  needs_attention: "Needs attention",
+  snoozed: "Snoozed",
+  not_monitored: "Not monitored",
+  unavailable: "Unavailable",
 };
 
 type AuditSnapshot = {
@@ -74,6 +86,7 @@ const categories = {
   ssh: "SSH port observations",
   events: "Windows events",
   scans: "File scans",
+  firewall: "Firewall health",
   software: "Software inventory",
   kernel: "Kernel events",
   terminal: "Terminal activity",
@@ -300,6 +313,13 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
     content = summary ? <><p className="muted">Five-minute sample of critical and error counts, reported {date(endpoint.event_log_reported_at)}. Individual event messages are not collected.</p>
       <dl className="metrics"><div><dt>System</dt><dd>{bounded(summary.system_critical_errors)}</dd></div>
         <div><dt>Application</dt><dd>{bounded(summary.application_critical_errors)}</dd></div></dl></> : <p>No Windows event summary received.</p>;
+  } else if (category === "firewall") {
+    const status = endpoint.protection?.firewall;
+    content = status ? <>
+      <dl className="metrics"><div><dt>Windows Security Center</dt><dd>{protectionHealthLabels[status]}</dd></div>
+        <div><dt>Last reported</dt><dd>{date(endpoint.protection_reported_at ?? null)}</dd></div></dl>
+      <p className="muted">Manage firewall policy in Windows Security on the endpoint. This view is read-only.</p>
+    </> : <p>No Windows firewall status has been reported.</p>;
   } else if (category === "scans") {
     const scan = endpoint.file_scan;
     if (!scan) {
@@ -318,6 +338,13 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
           </dl>
         </>;
     }
+    const antivirus = endpoint.protection?.antivirus;
+    if (antivirus) {
+      content = <><dl className="metrics">
+        <div><dt>Windows antivirus health</dt><dd>{protectionHealthLabels[antivirus]}</dd></div>
+        <div><dt>Last reported</dt><dd>{date(endpoint.protection_reported_at ?? null)}</dd></div>
+      </dl>{content}</>;
+    }
   } else if (category === "network" || category === "ssh") {
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {
@@ -325,7 +352,7 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
   }
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
-    <label className="category-label" htmlFor={id}>Log category</label>
+    <label className="category-label" htmlFor={id}>Category</label>
     <select id={id} value={category} onChange={(e) => onCategory(e.target.value as Category)}>
       {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>

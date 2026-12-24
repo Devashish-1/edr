@@ -48,6 +48,8 @@ Run `esp-agent.exe --scan-file <signatures.json> <file>` with a manifest from a 
 
 Schedules accept 1–32 explicitly listed absolute file paths, not directories, and an interval of 5–10,080 minutes. Omit `yara_directory` to use only the ESP rules. One scan runs at a time, independently of heartbeat uploads. The console shows the latest result under **Protection → Antivirus and Antimalware → File scans**. Only counts and completion status are sent: file names, paths, hashes, contents, and rule matches stay local. The latest unsent result is retried on heartbeats while the agent remains running. Docker runs only the API and console; file scanning runs on the endpoint, and no new database migration is needed.
 
+On Windows, the agent also reports aggregate antivirus and firewall health from Windows Security Center, which can include third-party providers. Use `esp-agent.exe --protection-status` to check those signals locally. The web console cannot change those settings. The desktop app opens the local Windows Security panels for virus/ransomware and firewall management.
+
 ## Central monitoring across networks
 
 ### Organization-wide network telemetry policy

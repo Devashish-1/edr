@@ -687,6 +687,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

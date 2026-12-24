@@ -23,7 +23,9 @@ The current release is a staging telemetry system, not a prevention product or c
 | Fleet overview and route-based console | Build verified | Tenant-scoped aggregate API and navigation for operational telemetry views. Disabled catalogue items expose no operational controls. |
 | File-share auditing | Runtime verified, host-dependent | Collects authorized Windows 5145 event IDs/timestamps only. No file contents, general transfer accounting, or fleet policy enforcement. |
 | Deployment, installer and automated checks | Build verified | Vercel/Render staging, unsigned Inno Setup CI, Rust/API/SQL checks. Signing, upgrade and multi-host acceptance remain incomplete. |
-| Antivirus, YARA, quarantine, EDR, ransomware and firewall enforcement | Missing | No verified detection, quarantine or enforcement engine. |
+| Antivirus and YARA | Partial | File scans use YARA-X and static heuristics; endpoints can schedule an explicit file list and report aggregate results. The dashboard shows Windows antivirus health, not an ESP real-time antivirus engine. |
+| Firewall | Health monitoring | The dashboard reports Windows Security Center firewall health. Local policy remains controlled by Windows; ESP does not push firewall rules. |
+| Quarantine, continuous EDR, and ransomware enforcement | Missing | ESP does not block or quarantine files. The desktop opens existing Windows Security controls; it does not replace them. |
 | Device control, DLP, vulnerabilities and patching | Missing | USB and software inventory do not implement control, DLP or vulnerability assessment. |
 | SIEM, SOAR, policy administration, desktop and drivers | Missing | No functional source for those products or integrations. |
 | AI, commercial entitlements, signing and recovery validation | Missing | No validated model, commercial readiness, or signed driver release. |
