@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'apps/endpoint-agent/**'
+      - 'apps/endpoint-desktop/**'
       - 'installer/windows/**'
       - '.github/workflows/agent-build.yml'
 jobs:
@@ -15,6 +16,17 @@ jobs:
         run: cargo test --locked --manifest-path apps/endpoint-agent/Cargo.toml
       - name: Compile Rust client
         run: cargo build --release --locked --manifest-path apps/endpoint-agent/Cargo.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Tauri desktop frontend
+        working-directory: apps/endpoint-desktop
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Compile Tauri desktop executable
+        run: cargo build --release --locked --manifest-path apps/endpoint-desktop/src-tauri/Cargo.toml
       - name: Compile unsigned installer
         shell: pwsh
         run: |
@@ -26,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Item artifacts/ESP-Setup-x64.exe
-          $files = Get-Item apps/endpoint-agent/target/release/esp-agent.exe, $setup.FullName
+          $files = Get-Item apps/endpoint-agent/target/release/esp-agent.exe, apps/endpoint-desktop/src-tauri/target/release/esp-endpoint-desktop.exe, $setup.FullName
           $packages = foreach ($file in $files) {
             @{ name = $file.Name; bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash }
           }
@@ -57,6 +69,12 @@ jobs:
             if (Test-Path (Join-Path $agentDir 'esp-agent.state')) {
               throw 'Clean install created enrollment state without an administrator provisioning it.'
             }
+            $desktop = (Resolve-Path apps/endpoint-desktop/src-tauri/target/release/esp-endpoint-desktop.exe).Path
+            $output = Join-Path $env:RUNNER_TEMP 'esp-local-status.json'
+            $probe = Start-Process $desktop -ArgumentList '--check-local' -RedirectStandardOutput $output -Wait -PassThru
+            if ($probe.ExitCode -ne 0 -or (Get-Content $output -Raw | ConvertFrom-Json).service -ne 'Stopped') {
+              throw 'The desktop executable did not detect the stopped ESPAgent service.'
+            }
           } finally {
             $uninstaller = Get-ChildItem -LiteralPath $agentDir -Filter 'unins*.exe' | Select-Object -First 1
             if (-not $uninstaller) { throw 'ESP uninstaller was not installed.' }
@@ -71,6 +89,7 @@ jobs:
           name: esp-agent-unsigned
           path: |
             apps/endpoint-agent/target/release/esp-agent.exe
+            apps/endpoint-desktop/src-tauri/target/release/esp-endpoint-desktop.exe
             artifacts/ESP-Setup-x64.exe
             artifacts/ESP-build-manifest.json
           if-no-files-found: error
