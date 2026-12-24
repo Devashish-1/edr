@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'apps/endpoint-agent/**'
+      - 'rules/**'
       - 'apps/endpoint-desktop/**'
       - 'tests/integration/windows-scan-smoke.mjs'
       - 'installer/windows/**'

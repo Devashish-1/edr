@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 mod audit;
 mod eventlog;
+mod file_detection;
 mod health;
 mod network;
 mod scan;
@@ -26,7 +27,7 @@ struct Enrolled {
 }
 
 #[derive(Serialize)]
-struct Heartbeat {
+struct Heartbeat<'a> {
     agent_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     event_log_summary: Option<eventlog::EventLogSummary>,
@@ -34,6 +35,8 @@ struct Heartbeat {
     machine_health: Option<health::MachineHealth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine_audit: Option<audit::MachineAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_scan: Option<&'a file_detection::ScanSummary>,
 }
 
 fn server_url(value: &str) -> Result<Url, Box<dyn Error>> {
@@ -122,7 +125,22 @@ fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--scan-file")) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--detect-file")) {
+        let usage = "usage: --detect-file <file> [yara-directory]";
+        let target = args.next().ok_or(usage)?;
+        let rules = args.next();
+        if args.next().is_some() {
+            return Err(usage.into());
+        }
+        let report = file_detection::scan(
+            std::path::Path::new(&target),
+            rules.as_deref().map(std::path::Path::new),
+        )?;
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(());
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--scan-file")) {
         let manifest = args
             .next()
             .ok_or("usage: --scan-file <manifest.json> <file>")?;
@@ -181,6 +199,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             event_log_summary: None,
             machine_health: None,
             machine_audit: None,
+            file_scan: None,
         })
         .send()?;
     if heartbeat.status() != StatusCode::NO_CONTENT {
@@ -194,7 +213,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("Sending authorized Windows socket snapshots to the configured server. Press Ctrl+C to stop.");
         let path = env::var_os("ESP_EVENT_SPOOL").map(std::path::PathBuf::from);
         let queue = spool::Spool::open(path.as_deref())?;
-        monitor(&client, &server, &enrolled, queue, |duration| {
+        let config = env::var_os("ESP_SCAN_CONFIG").map(std::path::PathBuf::from);
+        monitor(&client, &server, &enrolled, queue, config, |duration| {
             std::thread::sleep(duration);
             false
         })?;
@@ -207,6 +227,7 @@ fn monitor(
     server: &Url,
     enrolled: &Enrolled,
     mut spool: spool::Spool,
+    scan_config: Option<std::path::PathBuf>,
     mut stop: impl FnMut(Duration) -> bool,
 ) -> Result<(), Box<dyn Error>> {
     #[derive(Deserialize)]
@@ -218,12 +239,15 @@ fn monitor(
     let heartbeat_url = server.join("/api/v1/agent/heartbeat")?;
     let mut delay = 60;
     let mut network_enabled = spool.network_enabled()?;
+    let mut scans = file_detection::ScanSchedule::new(scan_config);
     while !stop(Duration::ZERO) {
+        scans.poll();
         let body = Heartbeat {
             agent_version: env!("CARGO_PKG_VERSION"),
             event_log_summary: eventlog::collect().ok(),
             machine_health: health::collect().ok(),
             machine_audit: audit::collect(),
+            file_scan: scans.pending.as_ref(),
         };
         let mut delivered = false;
         let heartbeat = client
@@ -233,6 +257,7 @@ fn monitor(
             .send();
         let online = match heartbeat {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
+                scans.pending = None;
                 let policy = match response
                     .headers()
                     .get("x-esp-network-telemetry")

@@ -29,7 +29,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -66,6 +66,24 @@ fn open_regular(path: &Path) -> io::Result<File> {
         }
         Ok(file)
     }
+}
+
+pub(crate) fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut file = open_regular(path)?;
+    let before = file.metadata()?;
+    if before.len() > limit {
+        return Err(invalid("scan input exceeds its size limit"));
+    }
+    let mut bytes = Vec::new();
+    file.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if bytes.len() as u64 != before.len()
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+    {
+        return Err(invalid("scan input changed during read"));
+    }
+    Ok(bytes)
 }
 
 fn load_signatures(mut file: File) -> io::Result<HashMap<String, String>> {
@@ -129,12 +147,7 @@ pub fn scan_file(manifest: &Path, target: &Path) -> io::Result<ScanReport> {
     {
         return Err(invalid("target changed while being scanned"));
     }
-    let mut sha256 = String::with_capacity(64);
-    let digits = b"0123456789abcdef";
-    for byte in hash.finalize() {
-        sha256.push(char::from(digits[(byte >> 4) as usize]));
-        sha256.push(char::from(digits[(byte & 0x0f) as usize]));
-    }
+    let sha256 = hex_digest(&hash.finalize());
     let signature = signatures.remove(&sha256);
     let outcome = if signature.is_some() {
         "signature_match"
@@ -147,4 +160,14 @@ pub fn scan_file(manifest: &Path, target: &Path) -> io::Result<ScanReport> {
         outcome,
         signature,
     })
+}
+
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    let digits = b"0123456789abcdef";
+    for &byte in bytes {
+        hex.push(char::from(digits[(byte >> 4) as usize]));
+        hex.push(char::from(digits[(byte & 0x0f) as usize]));
+    }
+    hex
 }

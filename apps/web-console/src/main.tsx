@@ -28,6 +28,17 @@ type Endpoint = {
   event_log_reported_at: string | null;
   machine_health: { memory_total_bytes: number; memory_available_bytes: number; uptime_seconds: number; logical_processors: number } | null;
   machine_health_reported_at: string | null;
+  file_scan?: {
+    completed_at: number;
+    targets: number;
+    scanned: number;
+    failed: number;
+    yara_hits: number;
+    heuristic_hits: number;
+    yara_sources_loaded: number;
+    yara_sources_with_errors: number;
+    configuration_error: boolean;
+  } | null;
 };
 
 type AuditSnapshot = {
@@ -62,6 +73,7 @@ const categories = {
   network: "Network and ports",
   ssh: "SSH port observations",
   events: "Windows events",
+  scans: "File scans",
   software: "Software inventory",
   kernel: "Kernel events",
   terminal: "Terminal activity",
@@ -288,6 +300,24 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
     content = summary ? <><p className="muted">Five-minute sample of critical and error counts, reported {date(endpoint.event_log_reported_at)}. Individual event messages are not collected.</p>
       <dl className="metrics"><div><dt>System</dt><dd>{bounded(summary.system_critical_errors)}</dd></div>
         <div><dt>Application</dt><dd>{bounded(summary.application_critical_errors)}</dd></div></dl></> : <p>No Windows event summary received.</p>;
+  } else if (category === "scans") {
+    const scan = endpoint.file_scan;
+    if (!scan) {
+      content = <p>No scheduled file scan has been reported.</p>;
+    } else {
+      const completed = new Date(scan.completed_at * 1000).toLocaleString();
+      content = scan.configuration_error ? <p role="alert">Scan could not start at {completed}. Check the endpoint scan configuration and rule directory.</p> :
+        <><p className="muted">Last scheduled run: {completed}. Matches and heuristic signals require review.</p>
+          <dl className="metrics">
+            <div><dt>Files scanned</dt><dd>{scan.scanned} / {scan.targets}</dd></div>
+            <div><dt>Failed or skipped</dt><dd>{scan.failed}</dd></div>
+            <div><dt>Files matching YARA</dt><dd>{scan.yara_hits}</dd></div>
+            <div><dt>Files with filename or format signals</dt><dd>{scan.heuristic_hits}</dd></div>
+            <div><dt>YARA sources loaded</dt><dd>{scan.yara_sources_loaded}</dd></div>
+            <div><dt>YARA sources with errors</dt><dd>{scan.yara_sources_with_errors}</dd></div>
+          </dl>
+        </>;
+    }
   } else if (category === "network" || category === "ssh") {
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {

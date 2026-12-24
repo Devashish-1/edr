@@ -10,6 +10,30 @@ from sqlalchemy import create_engine, text
 from app.main import create_app, credential_digest
 
 
+def scan_report():
+    return {
+        "completed_at": int(datetime.now(UTC).timestamp()),
+        "targets": 3,
+        "scanned": 2,
+        "failed": 1,
+        "yara_hits": 1,
+        "heuristic_hits": 1,
+        "yara_sources_loaded": 2,
+        "yara_sources_with_errors": 1,
+        "configuration_error": False,
+    }
+
+
+def test_invalid_scan_summary_is_rejected(monkeypatch):
+    monkeypatch.delenv("ESP_DATABASE_URL", raising=False)
+    with TestClient(create_app()) as client:
+        for invalid in ({"failed": 2}, {"yara_hits": 3}, {"file_path": "not accepted"}):
+            response = client.post("/api/v1/agent/heartbeat", json={
+                "agent_version": "1", "file_scan": {**scan_report(), **invalid},
+            })
+            assert response.status_code == 422
+
+
 def test_health_without_database(monkeypatch):
     monkeypatch.delenv("ESP_DATABASE_URL", raising=False)
     with TestClient(create_app()) as client:
@@ -79,8 +103,10 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
                 {"source": "file_shares", "state": "access_denied", "count": None, "recent": []},
             ],
         }
-        heartbeat = {"agent_version": "1", "machine_audit": machine_audit}
+        file_scan = scan_report()
+        heartbeat = {"agent_version": "1", "machine_audit": machine_audit, "file_scan": file_scan}
         assert client.post("/api/v1/agent/heartbeat", json=heartbeat, headers=auth).status_code == 204
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth).status_code == 204
         bad_source = {"source": "file_shares", "state": "access_denied", "count": 0, "recent": []}
         assert client.post("/api/v1/agent/heartbeat", json={
             **heartbeat, "machine_audit": {**machine_audit, "sources": [bad_source]},
@@ -95,6 +121,7 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         visible = client.get("/api/v1/endpoints", headers=viewer_headers)
         assert visible.status_code == 200
         assert [(row["hostname"], row["status"]) for row in visible.json()] == [("test-host", "online")]
+        assert visible.json()[0]["file_scan"] == file_scan
         device = enrolled.json()["endpoint_id"]
         audit_route = f"/api/v1/endpoints/{device}/audit"
         assert client.get(audit_route, headers=auth).status_code == 401

@@ -108,4 +108,4 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
 
 - Added a bounded, read-only SHA-256 scan of one explicitly selected file using an administrator-supplied JSON signature manifest. Match and no-match results are distinct; neither result represents independent malware classification. The scanner does not run, quarantine, or upload the file.
 - The optimized Windows binary and eight existing Rust tests passed. A separate Windows smoke test verified a real on-disk harmless match against an independently calculated SHA-256, a no-match for different bytes, and rejection of a directory and an empty manifest. The smoke test is configured in Windows CI.
-- YARA, static heuristics, scan scheduling, signed signature updates, and central scan management are not implemented in this checkpoint. This is not a real-time antivirus engine.
+- Since this checkpoint, endpoint-local YARA-X, static heuristics, locally configured scheduled scans, and latest-result dashboard reporting were added. Signed rule updates, centrally managed scan schedules, and real-time scanning are not implemented.

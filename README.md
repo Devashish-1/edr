@@ -31,6 +31,23 @@ On a Windows build host with the MSVC Rust toolchain and WebView2, run `npm ci`,
 
 Run `esp-agent.exe --scan-file <signatures.json> <file>` with a manifest from a trusted administrator. The manifest is a JSON array of objects with `sha256` (64 hexadecimal digits) and `name` (a short label). The scanner reads one regular file up to 128 MiB and a manifest up to 1 MiB; it does not execute, upload, or quarantine the file. The JSON report distinguishes `signature_match` from `no_signature_match`. A no-match is not a clean verdict. Check the process exit code for input and scan failures; exit zero means the scan produced a report, not that the file is safe. This local command does not download or authenticate signature updates.
 
+## Endpoint YARA and scheduled file scans
+
+- Run `esp-agent.exe --detect-file <file> [yara-directory]` for YARA-X matches and static filename/format signals. Without a directory, it uses the [built-in ESP rules](rules/esp-static.yar). The command reads at most 16 MiB per file; a scan with no findings is not a clean verdict.
+- Stage all 11 configured upstream sources with `node scripts/import-yara.mjs artifacts/yara-pilot` (Node 22+ and Git; use a new directory for each import). The importer fetches tracked `.yar`/`.yara` files at resolved commits and records each origin, commit, path, and download result in `sources.json`. Oversized files and HydraDragon rules marked upstream as excluded, removed, clean, or documentation are retained under `review/` and are not loaded by the endpoint. The importer does not fetch malware samples or convert other IOC formats. Review upstream licenses before redistribution, and test a pilot before using the resulting directory more widely.
+- Each source compiles in its own YARA namespace. Files that rely on includes, unsupported modules, or rules defined in other files can fail; valid rules from a partially compiling file can still run. The scan reports the number of sources with errors and logs which files need attention. Namespace names include the local filename, which maps to the upstream path in `sources.json`.
+- For scheduling, place `esp-agent.scan.json` alongside the installed agent executable, in its administrator-controlled installation directory. The service checks for the file at startup and at the next scheduled run (every five minutes while absent). The service identity must be able to read the chosen files and rules; keep the rule directory administrator-controlled. For foreground monitoring use the same config via `ESP_SCAN_CONFIG`.
+
+```json
+{
+  "interval_minutes": 60,
+  "targets": ["C:\\ESP-Pilot\\fixture.txt"],
+  "yara_directory": "C:\\ESP-Pilot\\rules"
+}
+```
+
+Schedules accept 1–32 explicitly listed absolute file paths, not directories, and an interval of 5–10,080 minutes. Omit `yara_directory` to use only the ESP rules. One scan runs at a time, independently of heartbeat uploads. The console shows the latest result under **Protection → Antivirus and Antimalware → File scans**. Only counts and completion status are sent: file names, paths, hashes, contents, and rule matches stay local. The latest unsent result is retried on heartbeats while the agent remains running. Docker runs only the API and console; file scanning runs on the endpoint, and no new database migration is needed.
+
 ## Central monitoring across networks
 
 ### Organization-wide network telemetry policy

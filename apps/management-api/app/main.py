@@ -89,12 +89,43 @@ class MachineAudit(BaseModel):
         return self
 
 
+ScanCount = Annotated[int, Field(strict=True, ge=0, le=32)]
+RuleSourceCount = Annotated[int, Field(strict=True, ge=0, le=8193)]
+
+
+class FileScanSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    completed_at: Annotated[int, Field(strict=True, ge=0, le=253402300799)]
+    targets: ScanCount
+    scanned: ScanCount
+    failed: ScanCount
+    yara_hits: ScanCount
+    heuristic_hits: ScanCount
+    yara_sources_loaded: RuleSourceCount
+    yara_sources_with_errors: RuleSourceCount
+    configuration_error: Annotated[bool, Field(strict=True)]
+
+    @model_validator(mode="after")
+    def validate_totals(self):
+        if self.scanned + self.failed != self.targets or max(self.yara_hits, self.heuristic_hits) > self.scanned:
+            raise ValueError("Scan totals are inconsistent")
+        if self.configuration_error:
+            if self.targets or self.yara_sources_loaded or self.yara_sources_with_errors:
+                raise ValueError("A configuration error cannot report scanned targets or rule sources")
+        elif not self.targets or not self.yara_sources_loaded:
+            raise ValueError("A scan must report targets and at least one rule source")
+        if self.yara_sources_loaded + self.yara_sources_with_errors > 8193:
+            raise ValueError("Too many rule sources")
+        return self
+
+
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_version: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     event_log_summary: EventLogSummary | None = None
     machine_health: MachineHealth | None = None
     machine_audit: MachineAudit | None = None
+    file_scan: FileScanSummary | None = None
 
 
 class EndpointSummary(BaseModel):
@@ -107,6 +138,7 @@ class EndpointSummary(BaseModel):
     event_log_reported_at: datetime | None
     machine_health: MachineHealth | None
     machine_health_reported_at: datetime | None
+    file_scan: FileScanSummary | None = None
 
 
 class MachineAuditSnapshot(BaseModel):
@@ -298,6 +330,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 ("windows_event_log_summary", payload.event_log_summary),
                 ("windows_machine_health", payload.machine_health),
                 ("windows_machine_audit", payload.machine_audit),
+                ("endpoint_file_scan", payload.file_scan),
             ):
                 if summary is None:
                     continue
@@ -310,6 +343,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     SELECT organization_id, endpoint_id,
                            CASE WHEN :kind = 'windows_event_log_summary' THEN endpoint_id
                                 WHEN :kind = 'windows_machine_audit' THEN '00000000-0000-0000-0000-000000000002'::uuid
+                                WHEN :kind = 'endpoint_file_scan' THEN '00000000-0000-0000-0000-000000000003'::uuid
                                 ELSE '00000000-0000-0000-0000-000000000001'::uuid END,
                            :kind, clock_timestamp(), CAST(:summary AS jsonb)
                     FROM public.endpoint_credentials WHERE credential_digest = :credential
@@ -405,6 +439,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 SELECT e.id AS endpoint_id, e.hostname, h.agent_version, h.received_at AS last_seen,
                     logs.payload AS event_log_summary, logs.received_at AS event_log_reported_at,
                     health.payload AS machine_health, health.received_at AS machine_health_reported_at,
+                    scans.payload AS file_scan,
                     CASE WHEN e.revoked_at IS NOT NULL THEN 'revoked'
                          WHEN h.received_at IS NULL THEN 'never seen'
                          WHEN h.received_at >= now() - interval '3 minutes' THEN 'online'
@@ -418,6 +453,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   ON (health.organization_id, health.endpoint_id) = (e.organization_id, e.id)
                  AND health.event_id = '00000000-0000-0000-0000-000000000001'::uuid
                  AND health.event_type = 'windows_machine_health'
+                LEFT JOIN public.endpoint_events scans
+                  ON (scans.organization_id, scans.endpoint_id) = (e.organization_id, e.id)
+                 AND scans.event_id = '00000000-0000-0000-0000-000000000003'::uuid
+                 AND scans.event_type = 'endpoint_file_scan'
                 WHERE e.organization_id = :tenant
                   AND (:search = '' OR strpos(lower(e.hostname), :search) > 0
                                       OR strpos(e.id::text, :search) > 0)

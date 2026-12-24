@@ -278,13 +278,21 @@ fn run_service() -> Result<()> {
             ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
             0,
         ))?;
-        monitor(&client, &server, &state.endpoint, queue, |duration| {
-            stopping |= !matches!(
-                receiver.recv_timeout(duration),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            );
-            stopping
-        })
+        let scan_config = env::current_exe()?.with_file_name("esp-agent.scan.json");
+        monitor(
+            &client,
+            &server,
+            &state.endpoint,
+            queue,
+            Some(scan_config),
+            |duration| {
+                stopping |= !matches!(
+                    receiver.recv_timeout(duration),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                );
+                stopping
+            },
+        )
     })();
     handle.set_service_status(status(
         ServiceState::Stopped,

@@ -8,7 +8,7 @@ export const navigation = [
     ["Device Control", "/endpoints/usb"],
   ]],
   ["Protection", [
-    ["Antivirus and Antimalware"], ["Ransomware Protection"], ["Quarantine"], ["Firewall"],
+    ["Antivirus and Antimalware", "/endpoints/scans"], ["Ransomware Protection"], ["Quarantine"], ["Firewall"],
     ["Intrusion Detection and Prevention"], ["Web and DNS Security"], ["Email Security"],
     ["Data Loss Prevention"], ["Application Control"], ["Vulnerability Management"], ["Patch Management"],
   ]],
