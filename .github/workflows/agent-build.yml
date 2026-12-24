@@ -11,7 +11,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test socket snapshot parser
+      - name: Test Windows agent
         run: cargo test --locked --manifest-path apps/endpoint-agent/Cargo.toml
       - name: Compile Rust client
         run: cargo build --release --locked --manifest-path apps/endpoint-agent/Cargo.toml
@@ -22,10 +22,55 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" installer/windows/ESP-Agent.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record package integrity metadata
+        shell: pwsh
+        run: |
+          $setup = Get-Item artifacts/ESP-Setup-x64.exe
+          $files = Get-Item apps/endpoint-agent/target/release/esp-agent.exe, $setup.FullName
+          $packages = foreach ($file in $files) {
+            @{ name = $file.Name; bytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash }
+          }
+          @{
+            version = $setup.VersionInfo.ProductVersion.Trim()
+            commit = $env:GITHUB_SHA
+            architecture = 'x64'
+            signing = 'unsigned'
+            packages = @($packages)
+          } | ConvertTo-Json -Depth 4 | Set-Content artifacts/ESP-build-manifest.json
+      - name: Verify clean install and uninstall on the build runner
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path artifacts/ESP-Setup-x64.exe).Path
+          $log = Join-Path $env:RUNNER_TEMP 'esp-setup.log'
+          $install = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 30 }
+            throw "ESP Setup exit: $($install.ExitCode)"
+          }
+          $agentDir = Join-Path $env:ProgramFiles 'ESP Agent'
+          try {
+            $service = Get-CimInstance Win32_Service -Filter "Name='ESPAgent'"
+            if ($service.State -ne 'Stopped' -or $service.StartMode -ne 'Manual' -or
+                $service.StartName -ne 'NT AUTHORITY\LocalService') {
+              throw 'A clean install must leave a manual, stopped LocalService service.'
+            }
+            if (Test-Path (Join-Path $agentDir 'esp-agent.state')) {
+              throw 'Clean install created enrollment state without an administrator provisioning it.'
+            }
+          } finally {
+            $uninstaller = Get-ChildItem -LiteralPath $agentDir -Filter 'unins*.exe' | Select-Object -First 1
+            if (-not $uninstaller) { throw 'ESP uninstaller was not installed.' }
+            $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+            if ($remove.ExitCode -ne 0) { throw "ESP uninstall exit: $($remove.ExitCode)" }
+          }
+          if ((Get-Service ESPAgent -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $agentDir 'esp-agent.exe'))) {
+            throw 'Uninstall left the service or its executable behind.'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: esp-agent-unsigned
           path: |
             apps/endpoint-agent/target/release/esp-agent.exe
             artifacts/ESP-Setup-x64.exe
+            artifacts/ESP-build-manifest.json
           if-no-files-found: error

@@ -128,6 +128,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("--provision-service") => return service::provision(),
         Some("--start-service") => return service::start(),
         Some("--prepare-spool") => return service::prepare_spool(),
+        Some("--upgrade-service") => {
+            let target = env::args_os()
+                .nth(2)
+                .ok_or("missing installed agent path")?;
+            return service::upgrade(std::path::Path::new(&target));
+        }
         _ => {}
     }
     if env::args().any(|arg| arg == "--check-local") {

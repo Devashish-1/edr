@@ -1,5 +1,5 @@
 #define AgentName "ESP Endpoint Agent"
-#define AgentVersion "0.2.3"
+#define AgentVersion "0.2.4"
 
 [Setup]
 AppId=ESPAgent.Windows
@@ -20,7 +20,8 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\esp-agent.exe
 
 [Files]
-Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not Upgrading
+Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestName: "esp-agent-upgrade.exe"; Flags: dontcopy
 
 [UninstallDelete]
 Type: files; Name: "{app}\esp-agent.state"
@@ -29,21 +30,58 @@ Type: files; Name: "{app}\esp-agent.queue\*.sqlite-journal"
 Type: dirifempty; Name: "{app}\esp-agent.queue"
 
 [Code]
-function InitializeSetup(): Boolean;
+var
+  ExistingAgent: Boolean;
+
+function Upgrading(): Boolean;
 begin
-  Result := not FileExists(ExpandConstant('{autopf}\ESP Agent\esp-agent.exe'));
-  if not Result then
-    MsgBox('Uninstall the existing ESP agent before installing this version.', mbError, MB_OK);
+  Result := ExistingAgent;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  InstalledVersion: String;
+  Existing, Incoming: Int64;
+begin
+  Result := '';
+  ExistingAgent := FileExists(ExpandConstant('{app}\esp-agent.exe'));
+  if not Upgrading() then
+    exit;
+  if not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ESPAgent') then begin
+    Result := 'Existing agent service registration is missing.';
+    exit;
+  end;
+  if not RegQueryStringValue(HKLM64,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\ESPAgent.Windows_is1',
+    'DisplayVersion', InstalledVersion) then begin
+    Result := 'Setup cannot upgrade an agent that was not installed with ESP Setup.';
+    exit;
+  end;
+  if not StrToVersion(InstalledVersion, Existing) or not StrToVersion('{#AgentVersion}', Incoming) then begin
+    Result := 'Setup could not verify the installed version.';
+    exit;
+  end;
+  if ComparePackedVersion(Existing, Incoming) > 0 then
+    Result := 'Setup does not downgrade a newer agent.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep <> ssPostInstall then
+    exit;
+  if ExistingAgent then begin
+    ExtractTemporaryFile('esp-agent-upgrade.exe');
+    if not Exec(ExpandConstant('{tmp}\esp-agent-upgrade.exe'),
+      '--upgrade-service ' + AddQuotes(ExpandConstant('{app}\esp-agent.exe')), '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      RaiseException('ESP upgrade failed. Review the setup log before retrying.');
+  end else begin
     if not Exec(ExpandConstant('{app}\esp-agent.exe'), '--register-service', '', SW_HIDE,
       ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
       RaiseException('ESP service registration failed. Review the setup log before retrying.');
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
