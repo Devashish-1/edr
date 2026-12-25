@@ -803,6 +803,7 @@ dependencies = [
 name = "esp-agent"
 version = "0.2.5"
 dependencies = [
+ "p256",
  "reqwest",
  "rusqlite",
  "serde",

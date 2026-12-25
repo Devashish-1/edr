@@ -1,4 +1,5 @@
 use crate::scan::{hex_digest, read_regular};
+use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,12 +26,25 @@ pub struct RuleSet {
 
 impl RuleSet {
     pub fn load(directory: Option<&Path>) -> io::Result<Self> {
+        Self::load_with_signed(directory, None)
+    }
+
+    fn load_with_signed(directory: Option<&Path>, signed: Option<&SignedYara>) -> io::Result<Self> {
         let mut compiler = Compiler::new();
         compiler.enable_includes(false);
         compiler.new_namespace("esp");
         compiler.add_source(LOCAL_RULES).map_err(io::Error::other)?;
         let mut sources_loaded = 1;
         let mut sources_with_errors = 0;
+        if let Some(signed) = signed {
+            let data = signed.verified_source()?;
+            let source = std::str::from_utf8(&data).map_err(io::Error::other)?;
+            compiler.new_namespace("signed");
+            compiler
+                .add_source(source.trim_start_matches('\u{feff}'))
+                .map_err(io::Error::other)?;
+            sources_loaded += 1;
+        }
         if let Some(directory) = directory {
             let mut paths = Vec::new();
             for entry in directory.read_dir()? {
@@ -177,6 +191,36 @@ struct ScanConfig {
     #[serde(default)]
     directories: Vec<PathBuf>,
     yara_directory: Option<PathBuf>,
+    signed_yara: Option<SignedYara>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedYara {
+    source: PathBuf,
+    signature: PathBuf,
+    public_key: PathBuf,
+}
+
+impl SignedYara {
+    fn verified_source(&self) -> io::Result<Vec<u8>> {
+        if [&self.source, &self.signature, &self.public_key]
+            .iter()
+            .any(|path| !path.is_absolute())
+        {
+            return Err(io::Error::other("Signed YARA paths must be absolute"));
+        }
+        let source = read_regular(&self.source, MAX_SOURCE)?;
+        let signature = read_regular(&self.signature, 64)?;
+        let key = read_regular(&self.public_key, 65)?;
+        let key = VerifyingKey::from_sec1_bytes(&key)
+            .map_err(|_| io::Error::other("Invalid signed YARA public key"))?;
+        let signature = Signature::from_slice(&signature)
+            .map_err(|_| io::Error::other("Invalid signed YARA signature format"))?;
+        key.verify(&source, &signature)
+            .map_err(|_| io::Error::other("Signed YARA verification failed"))?;
+        Ok(source)
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -282,6 +326,11 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 
 fn scan_schedule(config: &[u8]) -> io::Result<(ScanSummary, Duration)> {
     let config: ScanConfig = serde_json::from_slice(config)?;
+    if config.signed_yara.is_some() && config.yara_directory.is_some() {
+        return Err(io::Error::other(
+            "Choose signed_yara or yara_directory, not both",
+        ));
+    }
     if !(5..=10_080).contains(&config.interval_minutes)
         || !(1..=32).contains(&(config.targets.len() + config.directories.len()))
         || config
@@ -299,7 +348,10 @@ fn scan_schedule(config: &[u8]) -> io::Result<(ScanSummary, Duration)> {
         ));
     }
     let (targets, selection_limited) = scan_paths(&config)?;
-    let rules = RuleSet::load(config.yara_directory.as_deref())?;
+    let rules = RuleSet::load_with_signed(
+        config.yara_directory.as_deref(),
+        config.signed_yara.as_ref(),
+    )?;
     let mut scanner = rules.scanner();
     let mut summary = ScanSummary {
         targets: targets.len(),
@@ -385,6 +437,49 @@ impl ScanSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_signed_rules_reject_modified_source() -> io::Result<()> {
+        use p256::ecdsa::{signature::Signer, SigningKey};
+        let root = std::env::temp_dir().join(format!("esp-signed-rules-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let target = root.join("fixture.txt");
+        let source = root.join("fixture.yar");
+        let signature = root.join("fixture.sig");
+        let public_key = root.join("fixture.pub");
+        let result = (|| {
+            let rules =
+                b"rule Fixture { strings: $s = \"ESP signed smoke fixture\" condition: $s }";
+            let test_key = SigningKey::from_slice(&[1; 32]).unwrap();
+            let detached: Signature = test_key.sign(rules);
+            std::fs::write(&source, rules)?;
+            std::fs::write(&signature, detached.to_bytes())?;
+            std::fs::write(
+                &public_key,
+                test_key.verifying_key().to_sec1_point(false).as_bytes(),
+            )?;
+            std::fs::write(&target, b"ESP signed smoke fixture")?;
+            let config = serde_json::json!({
+                "interval_minutes": 5, "targets": [&target],
+                "signed_yara": { "source": &source, "signature": &signature, "public_key": &public_key },
+            }).to_string();
+            let (summary, _) = scan_schedule(config.as_bytes())?;
+            assert_eq!(summary.yara_hits, 1);
+            std::fs::write(&source, b"rule Fixture { condition: false }")?;
+            assert_eq!(
+                scan_schedule(config.as_bytes()).err().unwrap().to_string(),
+                "Signed YARA verification failed"
+            );
+            Ok(())
+        })();
+        for path in [&target, &source, &signature, &public_key] {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        std::fs::remove_dir(root)?;
+        result
+    }
 
     #[test]
     fn scheduled_scan_counts_matches_and_unreadable_targets() -> io::Result<()> {

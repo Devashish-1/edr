@@ -50,6 +50,8 @@ Schedules accept 1–32 absolute paths across optional `targets` (files) and `di
 
 The next due time is saved with the scan summary. Restarting before that time keeps the existing interval; an overdue scan runs on the next scheduler poll. A backward clock adjustment cannot postpone the scan by more than one saved interval.
 
+For a signed external rule file, replace `yara_directory` with `"signed_yara": {"source":"C:/ESP/rules.yar","signature":"C:/ESP/rules.sig","public_key":"C:/ESP/trusted-key.pub"}`. The detached signature is raw 64-byte IEEE P1363 ECDSA P-256/SHA-256 over the exact rule file bytes. The public key is a binary SEC1 encoded point; provision it and the schedule through an administrator-controlled path independently of the update. A signed rule source is compiled only after verification, and an invalid signature causes a configuration error rather than falling back to unsigned rules. This does not fetch updates or enforce versions or rollback protection.
+
 **Installations and removals** shows the latest 128 observed changes to machine-wide registered software, with product name and version. The first complete inventory establishes the baseline; incomplete samples are not used to infer removals. This supplements Windows MSI event counts and does not capture portable apps, per-user installs, or changes that occur entirely between samples.
 
 On Windows, the agent also reports aggregate antivirus and firewall health from Windows Security Center, which can include third-party providers. Use `esp-agent.exe --protection-status` to check those signals locally. The web console cannot change those settings. The desktop app opens the local Windows Security panels for virus/ransomware and firewall management.
