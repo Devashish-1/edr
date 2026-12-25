@@ -166,8 +166,17 @@ function socket(address: string, port: number | null) {
   return port === null ? host : host + ":" + port;
 }
 
-function TokenForm({ onSubmit }: { onSubmit: (token: string) => void }) {
-  const [token, setToken] = useState("");
+const viewerStorageKey = `esp.viewer:${apiOrigin ?? "unconfigured"}`;
+
+function readSavedViewerToken() {
+  try { return localStorage.getItem(viewerStorageKey) ?? ""; }
+  catch { return ""; }
+}
+
+function TokenForm({ onSubmit, onClear }: { onSubmit: (token: string) => void; onClear: () => void }) {
+  const [saved, setSaved] = useState(readSavedViewerToken);
+  const [token, setToken] = useState(saved);
+  const [remember, setRemember] = useState(Boolean(saved));
   const [revealed, setRevealed] = useState(false);
   const [notice, setNotice] = useState("");
   async function paste() {
@@ -189,7 +198,25 @@ function TokenForm({ onSubmit }: { onSubmit: (token: string) => void }) {
     if (!token.trim()) return;
     if (apiOrigin === null) { setNotice("The management API must use a valid HTTPS origin."); return; }
     setRevealed(false);
-    onSubmit(token.trim());
+    const value = token.trim();
+    try {
+      if (remember) localStorage.setItem(viewerStorageKey, value);
+      else localStorage.removeItem(viewerStorageKey);
+      setSaved(remember ? value : "");
+      setNotice(remember ? "Token saved in this browser." : "Token not saved.");
+    } catch { setNotice("Browser storage unavailable. The token can still be used for this visit."); }
+    onSubmit(value);
+  }
+  function forget() {
+    setToken("");
+    setRevealed(false);
+    setRemember(false);
+    onClear();
+    try {
+      localStorage.removeItem(viewerStorageKey);
+      setSaved("");
+      setNotice("Saved token removed from this browser.");
+    } catch { setNotice("Could not remove the saved token. Clear this site's browser data."); }
   }
   return <form className="token-form" onSubmit={submit}>
     <label htmlFor="viewer-token">Read-only viewer token</label>
@@ -208,6 +235,10 @@ function TokenForm({ onSubmit }: { onSubmit: (token: string) => void }) {
       <button className="secondary" type="button" onClick={() => void paste()}>Paste</button>
       <button className="secondary" type="button" disabled={!token.trim()} onClick={() => void copy()}>Copy</button>
       <button type="submit">Load endpoints</button>
+    </div>
+    <div className="viewer-storage">
+      <label><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /> Remember on this browser</label>
+      {saved && <button className="secondary" type="button" onClick={forget}>Forget saved token</button>}
     </div>
     <small role="status">{notice}</small>
   </form>;
@@ -464,7 +495,8 @@ function Inventory() {
   const [viewer, setViewer] = useState<{ token: string; revision: number } | null>(null);
   return <main>
     <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1></header>
-    <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))} />
+    <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
+      onClear={() => setViewer(null)} />
     {viewer && <div className="workspace">
       <Sidebar />
       <Routes key={viewer.revision}>

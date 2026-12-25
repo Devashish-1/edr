@@ -14,6 +14,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .secondary { background: #17283f; color: #e1efff; }
 .token-form { margin-bottom: 1.5rem; }
 .token-controls { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.viewer-storage { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: .65rem; }
 .token-input { position: relative; width: min(22rem, 100%); }
 .token-input input { width: 100%; padding-right: 3rem; }
 .eye { display: grid; place-items: center; position: absolute; inset: 1px 1px 1px auto; padding: 0 .7rem; border: 0; background: transparent; color: #b5d2f5; }
