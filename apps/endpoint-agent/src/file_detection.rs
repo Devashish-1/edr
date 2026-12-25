@@ -32,6 +32,11 @@ impl RuleSet {
     fn load_with_signed(directory: Option<&Path>, signed: Option<&SignedYara>) -> io::Result<Self> {
         let mut compiler = Compiler::new();
         compiler.enable_includes(false);
+        for variable in ["filename", "filepath", "extension"] {
+            compiler
+                .define_global(variable, "")
+                .map_err(io::Error::other)?;
+        }
         compiler.new_namespace("esp");
         compiler.add_source(LOCAL_RULES).map_err(io::Error::other)?;
         let mut sources_loaded = 1;
@@ -155,7 +160,21 @@ fn indicators(target: &Path, data: &[u8]) -> Vec<&'static str> {
 }
 
 fn detect(scanner: &mut Scanner<'_>, target: &Path) -> io::Result<Detection> {
-    let data = read_regular(target, MAX_TARGET)?;
+    let target = std::path::absolute(target)?;
+    let data = read_regular(&target, MAX_TARGET)?;
+    let filename = target.file_name().unwrap_or_default().to_string_lossy();
+    let filepath = target.to_string_lossy();
+    let extension = target
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_default();
+    for (name, value) in [
+        ("filename", filename.as_ref()),
+        ("filepath", filepath.as_ref()),
+        ("extension", extension.as_str()),
+    ] {
+        scanner.set_global(name, value).map_err(io::Error::other)?;
+    }
     let results = scanner.scan(&data).map_err(io::Error::other)?;
     let mut matches = results.matching_rules();
     let yara_matches = matches
@@ -168,7 +187,7 @@ fn detect(scanner: &mut Scanner<'_>, target: &Path) -> io::Result<Detection> {
         bytes_read: data.len(),
         yara_matches,
         yara_matches_truncated: matches.next().is_some(),
-        heuristic_signals: indicators(target, &data),
+        heuristic_signals: indicators(&target, &data),
     })
 }
 
@@ -448,8 +467,8 @@ mod tests {
         let signature = root.join("fixture.sig");
         let public_key = root.join("fixture.pub");
         let result = (|| {
-            let rules =
-                b"rule Fixture { strings: $s = \"ESP signed smoke fixture\" condition: $s }";
+            let rules = br#"rule Fixture { strings: $s = "ESP signed smoke fixture"
+                condition: $s and filename == "fixture.txt" and filepath endswith "fixture.txt" and extension == ".txt" }"#;
             let test_key = SigningKey::from_slice(&[1; 32]).unwrap();
             let detached: Signature = test_key.sign(rules);
             std::fs::write(&source, rules)?;
