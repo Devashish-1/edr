@@ -250,11 +250,18 @@ fn monitor(
     let heartbeat_url = server.join("/api/v1/agent/heartbeat")?;
     let mut delay = 60;
     let mut network_enabled = spool.network_enabled()?;
-    let mut scans = file_detection::ScanSchedule::new(scan_config);
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    };
+    let mut scans =
+        file_detection::ScanSchedule::new(scan_config, spool.scan_startup_delay(unix_now())?);
     let mut pending_scan = spool.pending_scan()?;
     while !stop(Duration::ZERO) {
-        if let Some(summary) = scans.poll() {
-            spool.save_scan(&summary)?;
+        if let Some((summary, interval)) = scans.poll() {
+            spool.save_scan(&summary, unix_now(), interval)?;
             pending_scan = Some(summary);
         }
         let mut machine_audit = audit::collect();

@@ -334,15 +334,15 @@ pub struct ScanSchedule {
 }
 
 impl ScanSchedule {
-    pub fn new(config: Option<PathBuf>) -> Self {
+    pub fn new(config: Option<PathBuf>, startup_delay: Duration) -> Self {
         Self {
             config,
-            next: Instant::now(),
+            next: Instant::now() + startup_delay,
             worker: None,
         }
     }
 
-    pub fn poll(&mut self) -> Option<ScanSummary> {
+    pub fn poll(&mut self) -> Option<(ScanSummary, Duration)> {
         let config = self.config.as_ref()?;
         let mut completed = None;
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -357,7 +357,7 @@ impl ScanSchedule {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                completed = Some(result);
+                completed = Some((result, interval));
             }
             self.next = Instant::now() + interval;
         }

@@ -7,7 +7,7 @@ use crate::file_detection::ScanSummary;
 use crate::network::Observation;
 use std::{
     collections::BTreeSet,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const CAPACITY: usize = 2_048;
@@ -41,6 +41,10 @@ impl Spool {
              CREATE TABLE IF NOT EXISTS pending_scan (
                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                summary TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS scan_schedule_state (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               due_at INTEGER NOT NULL, interval_seconds INTEGER NOT NULL
              );",
         )?;
         Ok(Self(db))
@@ -58,12 +62,34 @@ impl Spool {
         Ok(summary.as_deref().map(serde_json::from_str).transpose()?)
     }
 
-    pub fn save_scan(&self, summary: &ScanSummary) -> Result<()> {
-        self.0.execute(
+    pub fn scan_startup_delay(&self, now: u64) -> Result<Duration> {
+        let schedule: Option<(u64, u64)> = self
+            .0
+            .query_row(
+                "SELECT due_at, interval_seconds FROM scan_schedule_state WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(schedule.map_or(Duration::ZERO, |(due_at, interval)| {
+            Duration::from_secs(due_at.saturating_sub(now).min(interval).min(604_800))
+        }))
+    }
+
+    pub fn save_scan(&mut self, summary: &ScanSummary, now: u64, interval: Duration) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
             "INSERT INTO pending_scan VALUES (1, ?1)
              ON CONFLICT (singleton) DO UPDATE SET summary=excluded.summary",
             [serde_json::to_string(summary)?],
         )?;
+        tx.execute(
+            "INSERT INTO scan_schedule_state VALUES (1, ?1, ?2)
+             ON CONFLICT (singleton) DO UPDATE SET due_at=excluded.due_at,
+             interval_seconds=excluded.interval_seconds",
+            params![now.saturating_add(interval.as_secs()), interval.as_secs()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -218,7 +244,9 @@ mod tests {
         let result = (|| -> Result<()> {
             let spool = Spool::open(Some(&path))?;
             assert!(spool.pending_scan()?.is_none());
-            spool.save_scan(&ScanSummary::default())?;
+            let mut spool = spool;
+            assert_eq!(spool.scan_startup_delay(100)?, Duration::ZERO);
+            spool.save_scan(&ScanSummary::default(), 100, Duration::from_secs(300))?;
             assert!(spool.network_enabled()?);
             spool.set_network_enabled(false)?;
             for id in ["first", "second"] {
@@ -229,8 +257,11 @@ mod tests {
             drop(spool);
             let mut spool = Spool::open(Some(&path))?;
             let pending = spool.pending_scan()?.expect("scan survives restart");
+            assert_eq!(spool.scan_startup_delay(120)?, Duration::from_secs(280));
+            assert_eq!(spool.scan_startup_delay(0)?, Duration::from_secs(300));
             spool.acknowledge_scan(&pending)?;
             assert!(spool.pending_scan()?.is_none());
+            assert_eq!(spool.scan_startup_delay(401)?, Duration::ZERO);
             assert!(!spool.network_enabled()?);
             let batch = spool.pending()?;
             assert_eq!(batch.len(), 2);
