@@ -494,7 +494,7 @@ function Sidebar() {
 function Inventory() {
   const [viewer, setViewer] = useState<{ token: string; revision: number } | null>(null);
   return <main>
-    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1></header>
+    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1><Link to="/admin/enrollment">Enrollment admin</Link></header>
     <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
       onClear={() => setViewer(null)} />
     {viewer && <div className="workspace">
@@ -508,5 +508,61 @@ function Inventory() {
   </main>;
 }
 
+function EnrollmentAdmin() {
+  const [credential, setCredential] = useState("");
+  const [link, setLink] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function generate(event: FormEvent) {
+    event.preventDefault();
+    if (apiOrigin === null || !credential.trim() || busy) return;
+    setBusy(true);
+    setLink("");
+    setNotice("");
+    try {
+      const response = await fetch(`${apiOrigin}/api/v1/admin/seed-links`, {
+        method: "POST", headers: { Authorization: `Bearer ${credential.trim()}` }, cache: "no-store",
+      });
+      if (response.status === 404) { setNotice("Enrollment administration is not configured on the server."); return; }
+      if (response.status === 401) { setNotice("Enrollment admin credential rejected."); return; }
+      if (!response.ok) { setNotice("Could not generate a seed link. Try again later."); return; }
+      const result = await response.json();
+      setLink(result.link);
+      setNotice("Single use. Expires in 15 minutes. Share privately with the device operator.");
+    } catch { setNotice("Could not reach the management API."); }
+    finally { setBusy(false); }
+  }
+
+  async function copyLink() {
+    try { await navigator.clipboard.writeText(link); setNotice("Seed link copied. Share it privately."); }
+    catch { setNotice("Clipboard access unavailable. Select the link and copy it manually."); }
+  }
+
+  return <main>
+    <header className="masthead"><Link to="/">Endpoint inventory</Link><h1>Enrollment admin</h1></header>
+    <form className="token-form" onSubmit={generate}>
+      <label htmlFor="enrollment-credential">Enrollment admin credential</label>
+      <div className="token-controls">
+        <input id="enrollment-credential" type="password" autoComplete="off" spellCheck={false}
+          value={credential} onChange={(event) => setCredential(event.target.value)} required />
+        <button disabled={busy || !credential.trim() || apiOrigin === null}>{busy ? "Generating…" : "Generate seed link"}</button>
+      </div>
+    </form>
+    {link && <section className="panel">
+      <label htmlFor="new-seed">Windows device seed link</label>
+      <div className="token-controls">
+        <input id="new-seed" value={link} readOnly spellCheck={false} onFocus={(event) => event.target.select()} />
+        <button type="button" onClick={() => void copyLink()}>Copy link</button>
+        <button type="button" className="secondary" onClick={() => { setLink(""); setNotice(""); }}>Hide link</button>
+      </div>
+    </section>}
+    {notice && <p role="status">{notice}</p>}
+  </main>;
+}
+
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<HashRouter><Inventory /></HashRouter>);
+if (root) createRoot(root).render(<HashRouter><Routes>
+  <Route path="/admin/enrollment" element={<EnrollmentAdmin />} />
+  <Route path="/*" element={<Inventory />} />
+</Routes></HashRouter>);

@@ -198,7 +198,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=[console_origin],
-            allow_methods=["GET"],
+            allow_methods=["GET", "POST"],
             allow_headers=["Authorization"],
         )
     bearer = HTTPBearer(auto_error=False)
@@ -211,6 +211,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
     policy_org = os.environ.get("ESP_POLICY_ADMIN_ORGANIZATION_ID")
     policy_tenant = UUID(policy_org) if policy_org else None
     policy_enabled = os.environ.get("ESP_TELEMETRY_POLICY_ENABLED") == "1"
+    enrollment_admin = os.environ.get("ESP_ENROLLMENT_ADMIN_TOKEN")
+    enrollment_digest = credential_digest(enrollment_admin) if enrollment_admin and len(enrollment_admin) >= 32 else None
+    enrollment_group = os.environ.get("ESP_ENROLLMENT_ADMIN_GROUP_ID")
+    seed_group = UUID(enrollment_group) if enrollment_group else None
+    public_origin = os.environ.get("ESP_PUBLIC_API_ORIGIN")
+    if public_origin:
+        parsed = urlsplit(public_origin)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or public_origin != f"https://{parsed.netloc}":
+            raise ValueError("ESP_PUBLIC_API_ORIGIN must be an exact HTTPS origin")
 
     def database():
         if engine is None:
@@ -230,6 +239,25 @@ def create_app(database_url: str | None = None) -> FastAPI:
         if auth is None or not compare_digest(policy_digest, credential_digest(auth.credentials)):
             raise unauthorized()
         return policy_tenant
+
+    @app.post("/api/v1/admin/seed-links", status_code=201)
+    def create_seed_link(response: Response, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        if (enrollment_digest is None or enrollment_digest in (viewer_digest, policy_digest)
+                or viewer_tenant is None or seed_group is None or not public_origin):
+            raise HTTPException(404, "Enrollment administration is disabled")
+        if auth is None or not compare_digest(enrollment_digest, credential_digest(auth.credentials)):
+            raise unauthorized()
+        seed = token_urlsafe(32)
+        lifetime = 15 * 60
+        with database().begin() as connection:
+            connection.execute(text("""
+                INSERT INTO public.enrollment_tokens
+                    (organization_id, group_id, token_digest, expires_at, max_uses)
+                VALUES (:tenant, :group_id, :digest, now() + (:lifetime * interval '1 second'), 1)
+            """), {"tenant": viewer_tenant, "group_id": seed_group,
+                    "digest": credential_digest(seed), "lifetime": lifetime})
+        response.headers["Cache-Control"] = "no-store"
+        return {"link": f"{public_origin}/enroll-device#{seed}", "expires_in_seconds": lifetime}
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(_request: Request, _error: SQLAlchemyError):

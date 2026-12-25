@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
-from app.main import create_app, credential_digest
+from app.main import create_app
 
 
 def scan_report():
@@ -68,11 +68,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
     url = os.environ.get("ESP_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set ESP_TEST_DATABASE_URL to a disposable migrated database")
-    token = token_urlsafe(32)
     tenant, group, installation = uuid4(), uuid4(), uuid4()
     viewer = token_urlsafe(32)
     monkeypatch.setenv("ESP_VIEWER_TOKEN", viewer)
     monkeypatch.setenv("ESP_VIEWER_ORGANIZATION_ID", str(tenant))
+    enrollment_admin = token_urlsafe(32)
+    monkeypatch.setenv("ESP_ENROLLMENT_ADMIN_TOKEN", enrollment_admin)
+    monkeypatch.setenv("ESP_ENROLLMENT_ADMIN_GROUP_ID", str(group))
+    monkeypatch.setenv("ESP_PUBLIC_API_ORIGIN", "https://esp-api.example")
     admin = token_urlsafe(32)
     monkeypatch.setenv("ESP_POLICY_ADMIN_TOKEN", admin)
     monkeypatch.setenv("ESP_TELEMETRY_POLICY_ENABLED", "1")
@@ -83,13 +86,18 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         db.execute(text("""
             INSERT INTO endpoint_groups (organization_id, id, name) VALUES (:tenant, :group, 'Test')
         """), {"tenant": tenant, "group": group})
-        db.execute(text("""
-            INSERT INTO enrollment_tokens (organization_id, group_id, token_digest, expires_at)
-            VALUES (:tenant, :group, :digest, now() + interval '10 minutes')
-        """), {"tenant": tenant, "group": group, "digest": credential_digest(token)})
     engine.dispose()
     with TestClient(create_app(url)) as client:
         assert client.get("/health/ready").status_code == 200
+        seeds = "/api/v1/admin/seed-links"
+        assert client.post(seeds, headers={"Authorization": "Bearer " + viewer}).status_code == 401
+        assert client.post(seeds, headers={"Authorization": "Bearer " + admin}).status_code == 401
+        issued = client.post(seeds, headers={"Authorization": "Bearer " + enrollment_admin})
+        assert issued.status_code == 201
+        assert issued.headers["cache-control"] == "no-store"
+        assert issued.json()["expires_in_seconds"] == 900
+        prefix, token = issued.json()["link"].split("#")
+        assert prefix == "https://esp-api.example/enroll-device"
         payload = {"installation_id": str(installation), "hostname": "test-host", "token": token}
         enrolled = client.post("/api/v1/agent/enroll", json=payload)
         assert enrolled.status_code == 201, enrolled.text
