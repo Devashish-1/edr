@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{error::Error, path::Path};
 
 use crate::audit::{MachineAudit, Software, SoftwareChange};
+use crate::file_detection::ScanSummary;
 use crate::network::Observation;
 use std::{
     collections::BTreeSet,
@@ -36,9 +37,42 @@ impl Spool {
              CREATE TABLE IF NOT EXISTS software_history (
                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                inventory TEXT NOT NULL, history TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS pending_scan (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               summary TEXT NOT NULL
              );",
         )?;
         Ok(Self(db))
+    }
+
+    pub fn pending_scan(&self) -> Result<Option<ScanSummary>> {
+        let summary: Option<String> = self
+            .0
+            .query_row(
+                "SELECT summary FROM pending_scan WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(summary.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn save_scan(&self, summary: &ScanSummary) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO pending_scan VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET summary=excluded.summary",
+            [serde_json::to_string(summary)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn acknowledge_scan(&self, summary: &ScanSummary) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM pending_scan WHERE singleton=1 AND summary=?1",
+            [serde_json::to_string(summary)?],
+        )?;
+        Ok(())
     }
 
     pub fn track_software(&self, audit: &mut MachineAudit) -> Result<()> {
@@ -183,6 +217,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("esp-spool-{}.sqlite", Uuid::new_v4()));
         let result = (|| -> Result<()> {
             let spool = Spool::open(Some(&path))?;
+            assert!(spool.pending_scan()?.is_none());
+            spool.save_scan(&ScanSummary::default())?;
             assert!(spool.network_enabled()?);
             spool.set_network_enabled(false)?;
             for id in ["first", "second"] {
@@ -192,6 +228,9 @@ mod tests {
             }
             drop(spool);
             let mut spool = Spool::open(Some(&path))?;
+            let pending = spool.pending_scan()?.expect("scan survives restart");
+            spool.acknowledge_scan(&pending)?;
+            assert!(spool.pending_scan()?.is_none());
             assert!(!spool.network_enabled()?);
             let batch = spool.pending()?;
             assert_eq!(batch.len(), 2);

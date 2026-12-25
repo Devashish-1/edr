@@ -179,7 +179,7 @@ struct ScanConfig {
     yara_directory: Option<PathBuf>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct ScanSummary {
     completed_at: u64,
     targets: usize,
@@ -331,7 +331,6 @@ pub struct ScanSchedule {
     config: Option<PathBuf>,
     next: Instant,
     worker: Option<JoinHandle<(Option<ScanSummary>, Duration)>>,
-    pub pending: Option<ScanSummary>,
 }
 
 impl ScanSchedule {
@@ -340,12 +339,12 @@ impl ScanSchedule {
             config,
             next: Instant::now(),
             worker: None,
-            pending: None,
         }
     }
 
-    pub fn poll(&mut self) {
-        let Some(config) = &self.config else { return };
+    pub fn poll(&mut self) -> Option<ScanSummary> {
+        let config = self.config.as_ref()?;
+        let mut completed = None;
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             let (result, interval) = self
                 .worker
@@ -358,7 +357,7 @@ impl ScanSchedule {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                self.pending = Some(result);
+                completed = Some(result);
             }
             self.next = Instant::now() + interval;
         }
@@ -379,6 +378,7 @@ impl ScanSchedule {
                 }
             }));
         }
+        completed
     }
 }
 

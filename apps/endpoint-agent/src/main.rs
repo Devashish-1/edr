@@ -251,8 +251,12 @@ fn monitor(
     let mut delay = 60;
     let mut network_enabled = spool.network_enabled()?;
     let mut scans = file_detection::ScanSchedule::new(scan_config);
+    let mut pending_scan = spool.pending_scan()?;
     while !stop(Duration::ZERO) {
-        scans.poll();
+        if let Some(summary) = scans.poll() {
+            spool.save_scan(&summary)?;
+            pending_scan = Some(summary);
+        }
         let mut machine_audit = audit::collect();
         if let Some(audit) = &mut machine_audit {
             if let Err(error) = spool.track_software(audit) {
@@ -264,7 +268,7 @@ fn monitor(
             event_log_summary: eventlog::collect().ok(),
             machine_health: health::collect().ok(),
             machine_audit,
-            file_scan: scans.pending.as_ref(),
+            file_scan: pending_scan.as_ref(),
             protection: protection::collect(),
         };
         let mut delivered = false;
@@ -275,7 +279,9 @@ fn monitor(
             .send();
         let online = match heartbeat {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
-                scans.pending = None;
+                if let Some(summary) = pending_scan.take() {
+                    spool.acknowledge_scan(&summary)?;
+                }
                 let policy = match response
                     .headers()
                     .get("x-esp-network-telemetry")
