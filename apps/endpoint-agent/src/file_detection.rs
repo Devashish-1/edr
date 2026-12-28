@@ -206,6 +206,8 @@ pub fn scan(target: &Path, directory: Option<&Path>) -> io::Result<serde_json::V
 struct ScanConfig {
     interval_minutes: u64,
     #[serde(default)]
+    scan_removable_on_insert: bool,
+    #[serde(default)]
     targets: Vec<PathBuf>,
     #[serde(default)]
     directories: Vec<PathBuf>,
@@ -449,9 +451,16 @@ pub struct LocalScanReport {
 
 fn scan_selection(
     config: &[u8],
-    mut results: Option<&mut Vec<ScanTargetReport>>,
+    results: Option<&mut Vec<ScanTargetReport>>,
 ) -> io::Result<(ScanSummary, Duration)> {
     let config: ScanConfig = serde_json::from_slice(config)?;
+    scan_config_selection(config, results)
+}
+
+fn scan_config_selection(
+    config: ScanConfig,
+    mut results: Option<&mut Vec<ScanTargetReport>>,
+) -> io::Result<(ScanSummary, Duration)> {
     if config.signed_yara.is_some() && config.yara_directory.is_some() {
         return Err(io::Error::other(
             "Choose signed_yara or yara_directory, not both",
@@ -533,18 +542,70 @@ pub struct ScanSchedule {
     config: Option<PathBuf>,
     next: Instant,
     worker: Option<JoinHandle<(Option<ScanSummary>, Duration)>>,
+    worker_is_removable: bool,
+    mounts: Option<crate::removable::Mounts>,
+    queued_mounts: std::collections::BTreeSet<PathBuf>,
 }
 
 impl ScanSchedule {
     pub fn new(config: Option<PathBuf>, startup_delay: Duration) -> Self {
+        let mounts = config
+            .as_deref()
+            .and_then(|path| read_regular(path, 64 * 1024).ok())
+            .and_then(|bytes| serde_json::from_slice::<ScanConfig>(&bytes).ok())
+            .filter(|config| config.scan_removable_on_insert)
+            .map(|_| {
+                let mut mounts = crate::removable::Mounts::default();
+                mounts.poll();
+                mounts
+            });
         Self {
             config,
             next: Instant::now() + startup_delay,
             worker: None,
+            worker_is_removable: false,
+            mounts,
+            queued_mounts: Default::default(),
         }
     }
 
-    pub fn poll(&mut self) -> Option<(ScanSummary, Duration)> {
+    pub fn poll_removable(&mut self) {
+        let (Some(mounts), Some(config)) = (&mut self.mounts, &self.config) else {
+            return;
+        };
+        let Some((present, added)) = mounts.poll() else {
+            return;
+        };
+        self.queued_mounts.retain(|path| present.contains(path));
+        self.queued_mounts.extend(added);
+        // Share the existing worker, and give an overdue scheduled scan priority.
+        if self.worker.is_some() || Instant::now() >= self.next || self.queued_mounts.is_empty() {
+            return;
+        }
+        let config = config.clone();
+        let queued = std::mem::take(&mut self.queued_mounts);
+        self.worker_is_removable = true;
+        self.worker = Some(thread::spawn(move || {
+            let result = (|| -> io::Result<Option<ScanSummary>> {
+                let bytes = read_regular(&config, 64 * 1024)?;
+                let config: ScanConfig = serde_json::from_slice(&bytes)?;
+                let Some(present) = crate::removable::present() else {
+                    return Ok(None);
+                };
+                scan_mounted_roots(config, queued.intersection(&present).cloned().collect())
+            })();
+            let summary = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("Removable drive scan unavailable: {error}");
+                    Some(ScanSummary::error())
+                }
+            };
+            (summary, Duration::ZERO)
+        }));
+    }
+
+    pub fn poll(&mut self) -> Option<(ScanSummary, Option<Duration>)> {
         let config = self.config.as_ref()?;
         let mut completed = None;
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -554,13 +615,17 @@ impl ScanSchedule {
                 .unwrap()
                 .join()
                 .unwrap_or_else(|_| (Some(ScanSummary::error()), Duration::from_secs(300)));
+            let interval = (!self.worker_is_removable).then_some(interval);
             if let Some(mut result) = result {
                 result.mark_completed();
                 completed = Some((result, interval));
             }
-            self.next = Instant::now() + interval;
+            if let Some(interval) = interval {
+                self.next = Instant::now() + interval;
+            }
         }
         if self.worker.is_none() && Instant::now() >= self.next {
+            self.worker_is_removable = false;
             let config = config.clone();
             self.worker = Some(thread::spawn(move || {
                 let retry = Duration::from_secs(300);
@@ -579,6 +644,18 @@ impl ScanSchedule {
         }
         completed
     }
+}
+
+fn scan_mounted_roots(
+    mut config: ScanConfig,
+    roots: Vec<PathBuf>,
+) -> io::Result<Option<ScanSummary>> {
+    if !config.scan_removable_on_insert || roots.is_empty() {
+        return Ok(None);
+    }
+    config.targets.clear();
+    config.directories = roots;
+    scan_config_selection(config, None).map(|(summary, _)| Some(summary))
 }
 
 #[cfg(test)]
@@ -692,6 +769,20 @@ mod tests {
             assert_eq!(folder_summary.scanned, 1);
             assert_eq!(folder_summary.yara_hits, 1);
             assert!(!folder_summary.selection_limited);
+            let mut mount_config: ScanConfig = serde_json::from_value(config)?;
+            assert!(scan_mounted_roots(
+                serde_json::from_str(r#"{"interval_minutes":5}"#)?,
+                vec![root.clone()]
+            )?
+            .is_none());
+            mount_config.scan_removable_on_insert = true;
+            mount_config
+                .targets
+                .push(root.join("not-a-mounted-target.txt"));
+            let mounted = scan_mounted_roots(mount_config, vec![root.clone()])?.unwrap();
+            assert_eq!(mounted.scanned, 1);
+            assert_eq!(mounted.failed, 0);
+            assert_eq!(mounted.yara_hits, 1);
             Ok(())
         })();
         if target.exists() {

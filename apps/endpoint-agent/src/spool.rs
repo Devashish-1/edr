@@ -76,19 +76,26 @@ impl Spool {
         }))
     }
 
-    pub fn save_scan(&mut self, summary: &ScanSummary, now: u64, interval: Duration) -> Result<()> {
+    pub fn save_scan(
+        &mut self,
+        summary: &ScanSummary,
+        now: u64,
+        interval: Option<Duration>,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
             "INSERT INTO pending_scan VALUES (1, ?1)
              ON CONFLICT (singleton) DO UPDATE SET summary=excluded.summary",
             [serde_json::to_string(summary)?],
         )?;
-        tx.execute(
-            "INSERT INTO scan_schedule_state VALUES (1, ?1, ?2)
+        if let Some(interval) = interval {
+            tx.execute(
+                "INSERT INTO scan_schedule_state VALUES (1, ?1, ?2)
              ON CONFLICT (singleton) DO UPDATE SET due_at=excluded.due_at,
              interval_seconds=excluded.interval_seconds",
-            params![now.saturating_add(interval.as_secs()), interval.as_secs()],
-        )?;
+                params![now.saturating_add(interval.as_secs()), interval.as_secs()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -246,7 +253,7 @@ mod tests {
             assert!(spool.pending_scan()?.is_none());
             let mut spool = spool;
             assert_eq!(spool.scan_startup_delay(100)?, Duration::ZERO);
-            spool.save_scan(&ScanSummary::default(), 100, Duration::from_secs(300))?;
+            spool.save_scan(&ScanSummary::default(), 100, Some(Duration::from_secs(300)))?;
             assert!(spool.network_enabled()?);
             spool.set_network_enabled(false)?;
             for id in ["first", "second"] {

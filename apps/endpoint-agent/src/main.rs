@@ -9,6 +9,7 @@ mod file_detection;
 mod health;
 mod network;
 mod protection;
+mod removable;
 mod scan;
 #[cfg(windows)]
 mod service;
@@ -277,6 +278,7 @@ fn monitor(
     let mut usb_pending = false;
     let mut usb_retry_at = std::time::Instant::now();
     while !stop(Duration::ZERO) {
+        scans.poll_removable();
         if let Some((summary, interval)) = scans.poll() {
             spool.save_scan(&summary, unix_now(), interval)?;
             pending_scan = Some(summary);
@@ -404,6 +406,7 @@ fn monitor(
                 return Ok(());
             }
             usb_pending |= usb.poll();
+            scans.poll_removable();
             if usb_pending && std::time::Instant::now() >= usb_retry_at {
                 let response = client.post(heartbeat_url.clone())
                     .bearer_auth(&enrolled.credential)
