@@ -129,6 +129,16 @@ fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--scan-config-now")) {
+        let usage = "usage: --scan-config-now <scan-config.json>";
+        let config = args.next().ok_or(usage)?;
+        if args.next().is_some() {
+            return Err(usage.into());
+        }
+        let summary = file_detection::scan_config_now(std::path::Path::new(&config))?;
+        println!("{}", serde_json::to_string(&summary)?);
+        return Ok(());
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--protection-status")) {
         if args.next().is_some() {
             return Err("usage: --protection-status".into());

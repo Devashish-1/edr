@@ -257,6 +257,13 @@ pub struct ScanSummary {
 }
 
 impl ScanSummary {
+    fn mark_completed(&mut self) {
+        self.completed_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+    }
+
     fn error() -> Self {
         Self {
             configuration_error: true,
@@ -344,6 +351,27 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 }
 
 fn scan_schedule(config: &[u8]) -> io::Result<(ScanSummary, Duration)> {
+    scan_selection(config, None)
+}
+
+#[derive(Serialize)]
+struct ScanTargetReport {
+    path: String,
+    status: &'static str,
+    detection: Option<Detection>,
+}
+
+#[derive(Serialize)]
+pub struct LocalScanReport {
+    #[serde(flatten)]
+    summary: ScanSummary,
+    results: Vec<ScanTargetReport>,
+}
+
+fn scan_selection(
+    config: &[u8],
+    mut results: Option<&mut Vec<ScanTargetReport>>,
+) -> io::Result<(ScanSummary, Duration)> {
     let config: ScanConfig = serde_json::from_slice(config)?;
     if config.signed_yara.is_some() && config.yara_directory.is_some() {
         return Err(io::Error::other(
@@ -390,12 +418,36 @@ fn scan_schedule(config: &[u8]) -> io::Result<(ScanSummary, Duration)> {
                 summary.scanned += 1;
                 summary.yara_hits += usize::from(!result.yara_matches.is_empty());
                 summary.heuristic_hits += usize::from(!result.heuristic_signals.is_empty());
+                if let Some(reports) = results.as_deref_mut() {
+                    reports.push(ScanTargetReport {
+                        path: target.to_string_lossy().into_owned(),
+                        status: "scanned",
+                        detection: Some(result),
+                    });
+                }
             }
-            Err(error) => eprintln!("Scheduled file scan failed: {error}"),
+            Err(error) => {
+                eprintln!("File scan failed: {error}");
+                if let Some(reports) = results.as_deref_mut() {
+                    reports.push(ScanTargetReport {
+                        path: target.to_string_lossy().into_owned(),
+                        status: "failed",
+                        detection: None,
+                    });
+                }
+            }
         }
     }
     summary.failed = summary.targets - summary.scanned;
     Ok((summary, Duration::from_secs(config.interval_minutes * 60)))
+}
+
+pub fn scan_config_now(path: &Path) -> io::Result<LocalScanReport> {
+    let config = read_regular(path, 64 * 1024)?;
+    let mut results = Vec::new();
+    let (mut summary, _) = scan_selection(&config, Some(&mut results))?;
+    summary.mark_completed();
+    Ok(LocalScanReport { summary, results })
 }
 
 pub struct ScanSchedule {
@@ -424,10 +476,7 @@ impl ScanSchedule {
                 .join()
                 .unwrap_or_else(|_| (Some(ScanSummary::error()), Duration::from_secs(300)));
             if let Some(mut result) = result {
-                result.completed_at = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
+                result.mark_completed();
                 completed = Some((result, interval));
             }
             self.next = Instant::now() + interval;
