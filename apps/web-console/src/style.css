@@ -31,6 +31,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .status.online { background: #143c37; color: #a4f0d6; }
 .status.revoked { background: #4a2739; color: #ffb9cb; }
 .detail header { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
+.remote-support { margin-top: 1rem; padding: .8rem 1rem; border: 1px solid #31445e; border-radius: .5rem; }
+.remote-support summary { cursor: pointer; font-weight: 650; }
+.remote-support li + li { margin-top: .4rem; }
 .category-label { margin-top: 1rem; }
 select { max-width: 100%; }
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .55rem; }

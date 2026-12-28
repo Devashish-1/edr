@@ -383,7 +383,22 @@ function AuditDetails({ token, endpoint, category }: { token: string; endpoint: 
   </>;
 }
 
-function Detail({ token, endpoint, category, onCategory }: { token: string; endpoint: Endpoint; category: Category; onCategory: (category: Category) => void }) {
+function RemoteSupport({ hostname }: { hostname: string }) {
+  return <details className="remote-support">
+    <summary>Remote support</summary>
+    <p>Use Windows Quick Assist with the person at <strong>{hostname}</strong>. ESP does not send a request or start a session automatically.</p>
+    <ol>
+      <li>On your Windows PC, open Quick Assist with <kbd>Ctrl</kbd> + <kbd>Win</kbd> + <kbd>Q</kbd> and choose <strong>Help someone</strong>.</li>
+      <li>Send the six-digit code privately to the device user. They open Quick Assist, enter it, and approve screen sharing.</li>
+      <li>If control is needed, request it in Quick Assist. The device user must approve control separately.</li>
+      <li>The device user can stop control while continuing screen sharing, or leave to end the session.</li>
+    </ol>
+    <a href="https://support.microsoft.com/en-us/windows/apps/solve-pc-problems-remotely-using-quick-assist"
+      target="_blank" rel="noreferrer">Microsoft Quick Assist setup and help</a>
+  </details>;
+}
+
+function Detail({ token, endpoint, category, onCategory, isAdmin }: { token: string; endpoint: Endpoint; category: Category; onCategory: (category: Category) => void; isAdmin: boolean }) {
   const id = useId();
   let content: ReactNode;
   if (category === "overview") {
@@ -452,10 +467,11 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
     </select>
     <h3>{categories[category]}</h3>
     {content}
+    {isAdmin && category === "overview" && <RemoteSupport hostname={endpoint.hostname} />}
   </section>;
 }
 
-function Fleet({ token }: { token: string }) {
+function Fleet({ token, isAdmin }: { token: string; isAdmin: boolean }) {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -496,7 +512,7 @@ function Fleet({ token }: { token: string }) {
       </li>)}</ul>
       <Pager page={page} onChange={(next) => { setPage(next); navigate("/endpoints/" + category); }} hasNext={(items?.length ?? 0) > pageSize} />
     </aside>
-    {device && <Detail key={device.endpoint_id} token={token} endpoint={device} category={category}
+    {device && <Detail key={device.endpoint_id} token={token} endpoint={device} category={category} isAdmin={isAdmin}
       onCategory={(next) => navigate("/endpoints/" + next + "/" + device.endpoint_id)} />}
     {deviceId && !device && <p role={direct?.error ? "alert" : "status"}>
       {direct?.error || (direct?.data ? "Endpoint not found." : "Loading endpoint…")}
@@ -596,7 +612,7 @@ function Inventory({ admin }: { admin: string }) {
       <Sidebar admin={admin} />
       <Routes key={access.revision}>
         <Route index element={<Overview token={access.token} />} />
-        <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={access.token} />} />
+        <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={access.token} isAdmin={Boolean(admin)} />} />
         <Route path="*" element={<p>Page not found. <Link to="/">Return to overview</Link>.</p>} />
       </Routes>
     </div>}
