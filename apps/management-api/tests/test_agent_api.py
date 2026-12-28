@@ -59,6 +59,11 @@ def test_cross_origin_viewer_preflight(monkeypatch):
         accepted = client.options("/api/v1/endpoints", headers=headers)
         assert accepted.status_code == 200
         assert accepted.headers["access-control-allow-origin"] == origin
+        policy = client.options("/api/v1/admin/telemetry-policy", headers={
+            **headers, "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        })
+        assert policy.status_code == 200
         rejected = client.options("/api/v1/endpoints", headers={**headers, "Origin": "https://other.example"})
         assert rejected.status_code == 400
         assert "access-control-allow-origin" not in rejected.headers

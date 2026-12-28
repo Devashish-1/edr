@@ -645,6 +645,62 @@ function CentralScanSchedule({ admin }: { admin: string }) {
   </section>;
 }
 
+function NetworkTelemetryPolicy() {
+  const [credential, setCredential] = useState("");
+  const [policy, setPolicy] = useState<{ revision: number; network_enabled: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  async function request(update: boolean) {
+    if (busy || apiOrigin === null || !credential.trim() || (update && !policy)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const headers = { Authorization: "Bearer " + credential.trim(), "Content-Type": "application/json" };
+      const response = await fetch(apiOrigin + "/api/v1/admin/telemetry-policy", {
+        method: update ? "PUT" : "GET", headers, redirect: "error", cache: "no-store",
+        body: update && policy ? JSON.stringify({
+          expected_revision: policy.revision, network_enabled: !policy.network_enabled,
+        }) : undefined,
+      });
+      if (!response.ok) {
+        setPolicy(null);
+        setMessage(response.status === 409 ? "The policy changed. Load it again before editing."
+          : response.status === 404 ? "Policy administration is not enabled on the server."
+          : response.status === 401 ? "Policy administrator credential rejected."
+          : "Could not complete the policy request.");
+        return;
+      }
+      setPolicy(await response.json());
+      if (update) setMessage("Policy saved. Updated agents receive it on heartbeat.");
+    } catch {
+      setMessage("Could not reach the management API.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel">
+    <h2>Network telemetry policy</h2>
+    <p className="muted">Organization-wide. Pausing socket telemetry does not stop heartbeats or Windows audit reporting.</p>
+    <form onSubmit={(event) => { event.preventDefault(); void request(false); }}>
+      <label htmlFor="policy-credential">Policy administrator credential</label>
+      <div className="token-controls">
+        <input id="policy-credential" type="password" autoComplete="off" required value={credential}
+          disabled={busy} onChange={(event) => { setCredential(event.target.value); setPolicy(null); setMessage(""); }} />
+        <button disabled={busy || !credential.trim()}>Load policy</button>
+      </div>
+    </form>
+    {policy && <p className="token-controls">
+      <span>Desired state: <strong>{policy.network_enabled ? "Enabled" : "Paused"}</strong></span>
+      <button type="button" className="secondary" disabled={busy} onClick={() => void request(true)}>
+        {policy.network_enabled ? "Pause network telemetry" : "Resume network telemetry"}
+      </button>
+    </p>}
+    {message && <p role="status">{message}</p>}
+  </section>;
+}
+
 function EnrollmentAdmin({ admin, onAdmin }: { admin: string; onAdmin: (value: string) => void }) {
   const [credential, setCredential] = useState("");
   const [link, setLink] = useState("");
@@ -706,7 +762,7 @@ function EnrollmentAdmin({ admin, onAdmin }: { admin: string; onAdmin: (value: s
       </div>
     </section>}
     {notice && <p role="status">{notice}</p>}
-    {admin && <CentralScanSchedule admin={admin} />}
+    {admin && <div className="overview"><CentralScanSchedule admin={admin} /><NetworkTelemetryPolicy /></div>}
   </main>;
 }
 
