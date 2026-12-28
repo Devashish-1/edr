@@ -3,7 +3,7 @@ use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -216,30 +216,109 @@ struct ScanConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignedYara {
-    source: PathBuf,
-    signature: PathBuf,
+    source: Option<PathBuf>,
+    signature: Option<PathBuf>,
+    source_url: Option<String>,
+    signature_url: Option<String>,
     public_key: PathBuf,
 }
 
 impl SignedYara {
     fn verified_source(&self) -> io::Result<Vec<u8>> {
-        if [&self.source, &self.signature, &self.public_key]
-            .iter()
-            .any(|path| !path.is_absolute())
-        {
-            return Err(io::Error::other("Signed YARA paths must be absolute"));
+        if !self.public_key.is_absolute() {
+            return Err(io::Error::other(
+                "Signed YARA public key path must be absolute",
+            ));
         }
-        let source = read_regular(&self.source, MAX_SOURCE)?;
-        let signature = read_regular(&self.signature, 64)?;
         let key = read_regular(&self.public_key, 65)?;
         let key = VerifyingKey::from_sec1_bytes(&key)
             .map_err(|_| io::Error::other("Invalid signed YARA public key"))?;
+        let (source, signature) = match (
+            &self.source,
+            &self.signature,
+            &self.source_url,
+            &self.signature_url,
+        ) {
+            (Some(source), Some(signature), None, None)
+                if source.is_absolute() && signature.is_absolute() =>
+            {
+                (
+                    read_regular(source, MAX_SOURCE)?,
+                    read_regular(signature, 64)?,
+                )
+            }
+            (None, None, Some(source), Some(signature)) => {
+                let source = rule_url(source)?;
+                let signature = rule_url(signature)?;
+                if source.origin() != signature.origin() {
+                    return Err(io::Error::other(
+                        "Rule and signature URLs must share an HTTPS origin",
+                    ));
+                }
+                let client = crate::agent_client()
+                    .map_err(|_| io::Error::other("Could not initialize rule downloader"))?;
+                (
+                    download_rule_bytes(&client, source, MAX_SOURCE)?,
+                    download_rule_bytes(&client, signature, 64)?,
+                )
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "Provide either absolute signed rule paths or both HTTPS rule URLs",
+                ))
+            }
+        };
         let signature = Signature::from_slice(&signature)
             .map_err(|_| io::Error::other("Invalid signed YARA signature format"))?;
         key.verify(&source, &signature)
             .map_err(|_| io::Error::other("Signed YARA verification failed"))?;
         Ok(source)
     }
+}
+
+fn rule_url(input: &str) -> io::Result<reqwest::Url> {
+    let url =
+        reqwest::Url::parse(input).map_err(|_| io::Error::other("Invalid rule download URL"))?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(io::Error::other(
+            "Rule downloads require an HTTPS URL without credentials or a fragment",
+        ));
+    }
+    Ok(url)
+}
+
+fn download_rule_bytes(
+    client: &reqwest::blocking::Client,
+    url: reqwest::Url,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|_| io::Error::other("Rule download failed"))?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(io::Error::other(format!(
+            "Rule download returned HTTP {}",
+            response.status()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(io::Error::other("Rule download exceeds its size limit"));
+    }
+    let mut bytes = Vec::new();
+    response.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("Rule download exceeds its size limit"));
+    }
+    Ok(bytes)
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -505,6 +584,41 @@ impl ScanSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_download_requires_https_and_rejects_oversized_body() -> io::Result<()> {
+        use std::{io::Write, net::TcpListener};
+        assert!(rule_url("https://rules.example/pack.yar").is_ok());
+        for url in [
+            "http://rules.example/pack.yar",
+            "https://user@rules.example/pack.yar",
+            "https://rules.example/pack.yar#fragment",
+        ] {
+            assert!(rule_url(url).is_err());
+        }
+        // Exercise the transport body cap with a disposable loopback fixture.
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = [0; 1024];
+            stream.read(&mut request)?;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n123456789")
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(io::Error::other)?;
+        let result = download_rule_bytes(&client, origin.parse().unwrap(), 8);
+        server.join().unwrap()?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Rule download exceeds its size limit"
+        );
+        Ok(())
+    }
 
     #[test]
     fn scheduled_signed_rules_reject_modified_source() -> io::Result<()> {
