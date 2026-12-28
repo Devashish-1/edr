@@ -511,14 +511,55 @@ const metrics = [
 
 function Overview({ token }: { token: string }) {
   const summary = useResource<Record<typeof metrics[number][0], number>>(token, "/api/v1/fleet/overview");
-  return <section className="panel"><h2>Fleet overview</h2>
-    <p className="muted">Online endpoints have reported a heartbeat in the last three minutes.</p>
-    {!summary && <p role="status">Loading fleet totals…</p>}
+  const inventory = useResource<Endpoint[]>(token, "/api/v1/endpoints?limit=8");
+  const totals = summary?.data;
+  const colors = ["#147f74", "#d18c38", "#8a97ac", "#ac526c"];
+  let position = 0;
+  const segments = totals?.enrolled ? metrics.slice(1).map(([key], index) => {
+    const start = position;
+    position += totals[key] / totals.enrolled * 100;
+    return `${colors[index]} ${start}% ${position}%`;
+  }).join(", ") : null;
+  return <section className="overview">
+    <header className="section-heading"><div><h1>Fleet overview</h1>
+      <p>Endpoint status and investigation shortcuts.</p></div>
+      <Link className="primary-link" to="/endpoints">Browse devices</Link>
+    </header>
     {summary?.error && <p role="alert">{summary.error}</p>}
-    {summary?.data && <dl className="metrics">{metrics.map(([key, label]) => <div key={key}>
-      <dt>{label}</dt><dd>{summary.data?.[key].toLocaleString()}</dd>
-    </div>)}</dl>}
-    <Link to="/endpoints">Investigate an endpoint →</Link>
+    <dl className="fleet-stats" aria-busy={!summary}>{metrics.map(([key, label]) => <div className="panel stat-card" key={key}>
+      <dt>{label}</dt><dd>{totals?.[key].toLocaleString() ?? "—"}</dd>
+    </div>)}</dl>
+    <div className="overview-grid">
+      <section className="panel availability"><h2>Endpoint availability</h2>
+        <p className="muted">Online means a heartbeat in the last three minutes.</p>
+        <div className="availability-body">
+          <div className="fleet-ring" aria-hidden="true" style={{ background: segments ? `conic-gradient(${segments})` : undefined }}>
+            <div><strong>{totals?.enrolled.toLocaleString() ?? "—"}</strong><small>Endpoints</small></div>
+          </div>
+          <dl className="availability-legend">{metrics.slice(1).map(([key, label], index) => <div key={key}>
+            <dt><span style={{ background: colors[index] }} />{label}</dt><dd>{totals?.[key].toLocaleString() ?? "—"}</dd>
+          </div>)}</dl>
+        </div>
+      </section>
+      <section className="panel investigation-shortcuts"><h2>Investigate</h2>
+        <Link to="/endpoints/events">Windows event timeline <span aria-hidden="true">→</span></Link>
+        <Link to="/endpoints/network">Network connections <span aria-hidden="true">→</span></Link>
+        <Link to="/endpoints/usb">USB activity <span aria-hidden="true">→</span></Link>
+        <Link to="/endpoints/scans">File scan results <span aria-hidden="true">→</span></Link>
+      </section>
+    </div>
+    <section className="panel">
+      <header className="section-heading"><h2>Recently enrolled devices</h2><Link to="/endpoints">View all devices</Link></header>
+      {!inventory ? <p role="status">Loading devices…</p> : inventory.error ? <p role="alert">{inventory.error}</p> :
+        !inventory.data?.length ? <p>No devices enrolled.</p> : <div className="table-wrap"><table>
+          <thead><tr><th>Device</th><th>Status</th><th>Last heartbeat</th></tr></thead>
+          <tbody>{inventory.data.map((device) => <tr key={device.endpoint_id}>
+            <td><Link to={`/endpoints/overview/${device.endpoint_id}`}>{device.hostname}</Link></td>
+            <td><span className={`status ${device.status}`}>{device.status}</span></td>
+            <td>{date(device.last_seen)}</td>
+          </tr>)}</tbody>
+        </table></div>}
+    </section>
   </section>;
 }
 
@@ -546,8 +587,9 @@ function Sidebar({ admin }: { admin: string }) {
 function Inventory({ admin }: { admin: string }) {
   const [viewer, setViewer] = useState<{ token: string; revision: number } | null>(null);
   const access = admin ? { token: admin, revision: 0 } : viewer;
-  return <main>
-    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1><Link to="/admin/enrollment">{admin ? "Enrollment admin" : "Admin sign in"}</Link></header>
+  return <main className="console-shell">
+    <header className="console-top"><Link to="/" className="console-brand"><span>ESP</span> Endpoint Console</Link>
+      <Link to="/admin/enrollment">{admin ? "Administration" : "Admin sign in"}</Link></header>
     {!admin && <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
       onClear={() => setViewer(null)} />}
     {access && <div className="workspace">
