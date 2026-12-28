@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { HashRouter, Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { HashRouter, Link, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { navigation } from "./navigation";
 import "./style.css";
 
@@ -444,9 +444,11 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
   }
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
-    <label className="category-label" htmlFor={id}>Category</label>
+    <label className="category-label" htmlFor={id}>Device view</label>
     <select id={id} value={category} onChange={(e) => onCategory(e.target.value as Category)}>
-      {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      {navigation.map(({ label, views }) => <optgroup key={label} label={label}>
+        {views.map((value) => <option key={value} value={value}>{categories[value]}</option>)}
+      </optgroup>)}
     </select>
     <h3>{categories[category]}</h3>
     {content}
@@ -520,21 +522,24 @@ function Overview({ token }: { token: string }) {
   </section>;
 }
 
-function Sidebar() {
-  const [search, setSearch] = useState("");
+function Sidebar({ admin }: { admin: string }) {
+  const location = useLocation();
+  const [, , view, deviceId] = location.pathname.split("/");
+  const currentView = view || "overview";
   return <nav className="panel module-nav" aria-label="Management console">
-    <label htmlFor="module-search">Find a module</label>
-    <input id="module-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
-    {navigation.map(([group, entries], index) => {
-      const matches = entries.filter(([name]) => name.toLowerCase().includes(search.trim().toLowerCase()));
-      return matches.length > 0 && <details key={group} open={index === 0 || Boolean(search.trim())}>
-        <summary>{group}</summary>
-        <ul>{matches.map(([name, route]) => <li key={name}>
-          {route ? <NavLink end to={route}>{name}{name === "Device Control" && <small>USB inventory only</small>}</NavLink> :
-            <span>{name}<small>Not implemented</small></span>}
-        </li>)}</ul>
-      </details>;
-    })}
+    <NavLink end to="/">Fleet overview</NavLink>
+    {navigation.map(({ label, views }) => <div className="nav-group" key={label}>
+      <h2>{label}</h2>
+      <ul>{views.map((item) => <li key={item}>
+        <Link aria-current={location.pathname.startsWith("/endpoints") && currentView === item ? "page" : undefined}
+          to={`/endpoints/${item}${deviceId ? `/${deviceId}` : ""}`}>
+          {item === "overview" ? "Devices" : categories[item]}
+        </Link>
+      </li>)}</ul>
+    </div>)}
+    <div className="nav-group"><h2>Administration</h2>
+      <Link to="/admin/enrollment">{admin ? "Enroll a device" : "Admin sign in"}</Link>
+    </div>
   </nav>;
 }
 
@@ -546,7 +551,7 @@ function Inventory({ admin }: { admin: string }) {
     {!admin && <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
       onClear={() => setViewer(null)} />}
     {access && <div className="workspace">
-      <Sidebar />
+      <Sidebar admin={admin} />
       <Routes key={access.revision}>
         <Route index element={<Overview token={access.token} />} />
         <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={access.token} />} />
