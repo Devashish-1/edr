@@ -561,6 +561,48 @@ function Inventory({ admin }: { admin: string }) {
   </main>;
 }
 
+function CentralScanSchedule({ admin }: { admin: string }) {
+  const route = "/api/v1/admin/scan-schedule";
+  const schedule = useResource<{ interval_minutes: number | null }>(admin, route);
+  const [interval, setIntervalMinutes] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (saving || apiOrigin === null) return;
+    setSaving(true);
+    setMessage("");
+    try {
+      const response = await fetch(apiOrigin + route, {
+        method: "POST", redirect: "error",
+        headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
+        body: JSON.stringify({ interval_minutes: Number(interval) }),
+      });
+      if (!response.ok) throw new Error();
+      setMessage(`Saved: every ${interval} minutes. Updated agents receive it on heartbeat.`);
+      setIntervalMinutes("");
+    } catch {
+      setMessage("Could not save the schedule.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <section className="panel">
+    <h2>Central scan schedule</h2>
+    {!schedule ? <p>Loading schedule…</p> : !schedule.data ? <p>Schedule unavailable. Check server configuration or sign in again.</p> : <>
+      <p>{schedule.data.interval_minutes === null ? "Using endpoint-local schedules." : `Central interval: ${schedule.data.interval_minutes} minutes.`}</p>
+      <p className="muted">Applies to this organization. Files, folders, and rules remain configured on each device.</p>
+      <form className="token-controls" onSubmit={save}>
+        <label htmlFor="scan-interval">Interval in minutes</label>
+        <input id="scan-interval" type="number" min={5} max={10080} step={1} required
+          value={interval} onChange={(event) => setIntervalMinutes(event.target.value)} />
+        <button disabled={saving}>{saving ? "Saving…" : "Save schedule"}</button>
+      </form>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </section>;
+}
+
 function EnrollmentAdmin({ admin, onAdmin }: { admin: string; onAdmin: (value: string) => void }) {
   const [credential, setCredential] = useState("");
   const [link, setLink] = useState("");
@@ -622,6 +664,7 @@ function EnrollmentAdmin({ admin, onAdmin }: { admin: string; onAdmin: (value: s
       </div>
     </section>}
     {notice && <p role="status">{notice}</p>}
+    {admin && <CentralScanSchedule admin={admin} />}
   </main>;
 }
 

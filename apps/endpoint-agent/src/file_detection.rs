@@ -543,6 +543,7 @@ pub struct ScanSchedule {
     next: Instant,
     worker: Option<JoinHandle<(Option<ScanSummary>, Duration)>>,
     worker_is_removable: bool,
+    central_interval: Option<Duration>,
     mounts: Option<crate::removable::Mounts>,
     queued_mounts: std::collections::BTreeSet<PathBuf>,
 }
@@ -564,8 +565,21 @@ impl ScanSchedule {
             next: Instant::now() + startup_delay,
             worker: None,
             worker_is_removable: false,
+            central_interval: None,
             mounts,
             queued_mounts: Default::default(),
+        }
+    }
+
+    pub fn set_central_interval(&mut self, minutes: Option<u64>) {
+        let interval = minutes
+            .filter(|minutes| (5..=10_080).contains(minutes))
+            .map(|minutes| Duration::from_secs(minutes * 60));
+        if interval != self.central_interval {
+            self.central_interval = interval;
+            if let Some(interval) = interval {
+                self.next = self.next.min(Instant::now() + interval);
+            }
         }
     }
 
@@ -615,7 +629,16 @@ impl ScanSchedule {
                 .unwrap()
                 .join()
                 .unwrap_or_else(|_| (Some(ScanSummary::error()), Duration::from_secs(300)));
-            let interval = (!self.worker_is_removable).then_some(interval);
+            let interval = (!self.worker_is_removable).then(|| {
+                if result
+                    .as_ref()
+                    .is_some_and(|summary| !summary.configuration_error)
+                {
+                    self.central_interval.unwrap_or(interval)
+                } else {
+                    interval
+                }
+            });
             if let Some(mut result) = result {
                 result.mark_completed();
                 completed = Some((result, interval));

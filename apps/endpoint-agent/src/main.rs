@@ -312,6 +312,13 @@ fn monitor(
         let online = match heartbeat {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
                 usb_pending = false;
+                scans.set_central_interval(
+                    response
+                        .headers()
+                        .get("x-esp-scan-interval-minutes")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse().ok()),
+                );
                 if let Some(summary) = pending_scan.take() {
                     spool.acknowledge_scan(&summary)?;
                 }

@@ -138,6 +138,11 @@ class ProtectionStatus(BaseModel):
     firewall: ProtectionHealth
 
 
+class ScanScheduleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    interval_minutes: Annotated[int, Field(ge=5, le=10080)]
+
+
 class UsbChange(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     observed_at: Annotated[int, Field(ge=0, le=253402300799)]
@@ -267,6 +272,35 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise HTTPException(404, "Enrollment administration is disabled")
         if auth is None or not compare_digest(enrollment_digest, credential_digest(auth.credentials)):
             raise unauthorized()
+
+    scan_schedule_enabled = os.environ.get("ESP_SCAN_SCHEDULE_ENABLED") == "1"
+
+    @app.get("/api/v1/admin/scan-schedule")
+    def read_scan_schedule(response: Response, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        require_enrollment_admin(auth)
+        if not scan_schedule_enabled:
+            raise HTTPException(404, "Central scan scheduling is disabled")
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            interval = connection.execute(text(
+                "SELECT interval_minutes FROM public.scan_schedules WHERE organization_id = :tenant"
+            ), {"tenant": viewer_tenant}).scalar_one_or_none()
+        return {"interval_minutes": interval}
+
+    @app.post("/api/v1/admin/scan-schedule")
+    def write_scan_schedule(payload: ScanScheduleChange, response: Response,
+                            auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        require_enrollment_admin(auth)
+        if not scan_schedule_enabled:
+            raise HTTPException(404, "Central scan scheduling is disabled")
+        with database().begin() as connection:
+            connection.execute(text("""
+                INSERT INTO public.scan_schedules (organization_id, interval_minutes)
+                VALUES (:tenant, :interval)
+                ON CONFLICT (organization_id) DO UPDATE SET interval_minutes = EXCLUDED.interval_minutes
+            """), {"tenant": viewer_tenant, "interval": payload.interval_minutes})
+        response.headers["Cache-Control"] = "no-store"
+        return {"interval_minutes": payload.interval_minutes}
 
     @app.get("/api/v1/admin/session", status_code=204)
     def check_admin_session(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
@@ -439,6 +473,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
                                     if isinstance(summary, list) else summary.model_dump_json()),
                         "credential": digest, "kind": event_type})
             headers = {}
+            if scan_schedule_enabled:
+                interval = connection.execute(text("""
+                    SELECT s.interval_minutes
+                    FROM public.endpoint_credentials c
+                    JOIN public.scan_schedules s USING (organization_id)
+                    WHERE c.credential_digest = :credential
+                """), {"credential": digest}).scalar_one_or_none()
+                if interval is not None:
+                    headers["X-ESP-Scan-Interval-Minutes"] = str(interval)
             if policy_enabled:
                 network_enabled = connection.execute(text("""
                     SELECT COALESCE(p.network_enabled, true)

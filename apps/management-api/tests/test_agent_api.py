@@ -98,6 +98,7 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
     admin = token_urlsafe(32)
     monkeypatch.setenv("ESP_POLICY_ADMIN_TOKEN", admin)
     monkeypatch.setenv("ESP_TELEMETRY_POLICY_ENABLED", "1")
+    monkeypatch.setenv("ESP_SCAN_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("ESP_POLICY_ADMIN_ORGANIZATION_ID", str(tenant))
     engine = create_engine(url, hide_parameters=True)
     with engine.begin() as db:
@@ -125,6 +126,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert enrolled.json()["organization_id"] == str(tenant)
         assert client.post("/api/v1/agent/enroll", json=payload).status_code == 401
         auth = {"Authorization": "Bearer " + enrolled.json()["credential"]}
+        schedule_route = "/api/v1/admin/scan-schedule"
+        scheduler = {"Authorization": "Bearer " + enrollment_admin}
+        assert client.get(schedule_route, headers=scheduler).json() == {"interval_minutes": None}
+        assert client.post(schedule_route, json={"interval_minutes": 60}, headers=auth).status_code == 401
+        assert client.post(schedule_route, json={"interval_minutes": 1}, headers=scheduler).status_code == 422
+        assert client.post(schedule_route, json={"interval_minutes": 60}, headers=scheduler).status_code == 200
+        response = client.post("/api/v1/agent/heartbeat", json={"agent_version": "1"}, headers=auth)
+        assert response.headers["x-esp-scan-interval-minutes"] == "60"
         machine_audit = {
             "software": [{"name": "Test package", "version": "1"}],
             "software_truncated": False,
