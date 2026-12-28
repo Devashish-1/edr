@@ -166,6 +166,13 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert visible.json()[0]["protection"] == protection
         assert visible.json()[0]["protection_reported_at"]
         device = enrolled.json()["endpoint_id"]
+        usb_route = f"/api/v1/endpoints/{device}/usb-activity"
+        usb = {"recent": [{"observed_at": 1700000000, "connected": 2, "disconnected": 0}]}
+        assert client.get(usb_route, headers=viewer_headers).json() is None
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "0.2.6", "usb_activity": usb}, headers=auth).status_code == 204
+        assert client.get(usb_route, headers=auth).status_code == 401
+        assert client.get(usb_route, headers=viewer_headers).json()["activity"] == usb
+        assert client.get(f"/api/v1/endpoints/{uuid4()}/usb-activity", headers=viewer_headers).json() is None
         audit_route = f"/api/v1/endpoints/{device}/audit"
         assert client.get(audit_route, headers=auth).status_code == 401
         snapshot = client.get(audit_route, headers=viewer_headers)

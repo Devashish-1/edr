@@ -40,6 +40,8 @@ struct Heartbeat<'a> {
     file_scan: Option<&'a file_detection::ScanSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     protection: Option<protection::ProtectionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usb_activity: Option<&'a audit::UsbActivity>,
 }
 
 fn server_url(value: &str) -> Result<Url, Box<dyn Error>> {
@@ -221,6 +223,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             machine_audit: None,
             file_scan: None,
             protection: None,
+            usb_activity: None,
         })
         .send()?;
     if heartbeat.status() != StatusCode::NO_CONTENT {
@@ -269,6 +272,10 @@ fn monitor(
     let mut scans =
         file_detection::ScanSchedule::new(scan_config, spool.scan_startup_delay(unix_now())?);
     let mut pending_scan = spool.pending_scan()?;
+    let mut usb = audit::UsbActivity::default();
+    usb.poll();
+    let mut usb_pending = false;
+    let mut usb_retry_at = std::time::Instant::now();
     while !stop(Duration::ZERO) {
         if let Some((summary, interval)) = scans.poll() {
             spool.save_scan(&summary, unix_now(), interval)?;
@@ -287,6 +294,7 @@ fn monitor(
             machine_audit,
             file_scan: pending_scan.as_ref(),
             protection: protection::collect(),
+            usb_activity: usb_pending.then_some(&usb),
         };
         let mut delivered = false;
         let heartbeat = client
@@ -296,6 +304,7 @@ fn monitor(
             .send();
         let online = match heartbeat {
             Ok(response) if response.status() == StatusCode::NO_CONTENT => {
+                usb_pending = false;
                 if let Some(summary) = pending_scan.take() {
                     spool.acknowledge_scan(&summary)?;
                 }
@@ -388,8 +397,28 @@ fn monitor(
         } else {
             eprintln!("Upload not fully acknowledged; pending observations retained");
         }
-        if stop(Duration::from_secs(delay)) {
-            break;
+        let next_heartbeat = std::time::Instant::now() + Duration::from_secs(delay);
+        while let Some(remaining) = next_heartbeat.checked_duration_since(std::time::Instant::now())
+        {
+            if stop(remaining.min(Duration::from_secs(3))) {
+                return Ok(());
+            }
+            usb_pending |= usb.poll();
+            if usb_pending && std::time::Instant::now() >= usb_retry_at {
+                let response = client.post(heartbeat_url.clone())
+                    .bearer_auth(&enrolled.credential)
+                    .json(&serde_json::json!({ "agent_version": env!("CARGO_PKG_VERSION"), "usb_activity": &usb }))
+                    .send();
+                match response {
+                    Ok(response) if response.status() == StatusCode::NO_CONTENT => {
+                        usb_pending = false
+                    }
+                    Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
+                        return Err("device credential rejected; monitoring stopped".into())
+                    }
+                    _ => usb_retry_at = std::time::Instant::now() + Duration::from_secs(15),
+                }
+            }
         }
         if !delivered {
             delay = (delay * 2).min(300);

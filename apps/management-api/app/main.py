@@ -137,12 +137,25 @@ class ProtectionStatus(BaseModel):
     firewall: ProtectionHealth
 
 
+class UsbChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    observed_at: Annotated[int, Field(ge=0, le=253402300799)]
+    connected: Annotated[int, Field(ge=0, le=262144)]
+    disconnected: Annotated[int, Field(ge=0, le=262144)]
+
+
+class UsbActivity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recent: Annotated[list[UsbChange], Field(min_length=1, max_length=32)]
+
+
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_version: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     event_log_summary: EventLogSummary | None = None
     machine_health: MachineHealth | None = None
     machine_audit: MachineAudit | None = None
+    usb_activity: UsbActivity | None = None
     file_scan: FileScanSummary | None = None
     protection: ProtectionStatus | None = None
 
@@ -395,6 +408,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 ("windows_machine_audit", payload.machine_audit),
                 ("endpoint_file_scan", payload.file_scan),
                 ("windows_protection_status", payload.protection),
+                ("windows_usb_activity", payload.usb_activity),
             ):
                 if summary is None:
                     continue
@@ -409,6 +423,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                                 WHEN :kind = 'windows_machine_audit' THEN '00000000-0000-0000-0000-000000000002'::uuid
                                 WHEN :kind = 'endpoint_file_scan' THEN '00000000-0000-0000-0000-000000000003'::uuid
                                 WHEN :kind = 'windows_protection_status' THEN '00000000-0000-0000-0000-000000000004'::uuid
+                                WHEN :kind = 'windows_usb_activity' THEN '00000000-0000-0000-0000-000000000005'::uuid
                                 ELSE '00000000-0000-0000-0000-000000000001'::uuid END,
                            :kind, clock_timestamp(), CAST(:summary AS jsonb)
                     FROM public.endpoint_credentials WHERE credential_digest = :credential
@@ -551,6 +566,21 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   AND event_type = 'windows_machine_audit'
             """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
         return dict(entry) if entry else None
+
+    @app.get("/api/v1/endpoints/{endpoint_id}/usb-activity")
+    def endpoint_usb_activity(endpoint_id: UUID, response: Response,
+                              auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        tenant = require_viewer(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            row = connection.execute(text("""
+                SELECT payload AS activity, received_at AS reported_at
+                FROM public.endpoint_events
+                WHERE organization_id = :tenant AND endpoint_id = :endpoint
+                  AND event_id = '00000000-0000-0000-0000-000000000005'::uuid
+                  AND event_type = 'windows_usb_activity'
+            """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
+        return dict(row) if row is not None else None
 
     @app.get("/api/v1/network-observations")
     def list_network_observations(

@@ -222,7 +222,7 @@ mod native {
         None
     }
 
-    fn usb_device_nodes() -> Option<u32> {
+    pub fn usb_ids() -> Option<std::collections::BTreeSet<Vec<u16>>> {
         let usb = [b'U' as u16, b'S' as u16, b'B' as u16, 0];
         let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
         for _ in 0..3 {
@@ -243,7 +243,8 @@ mod native {
                     buffer
                         .split(|unit| *unit == 0)
                         .take_while(|id| !id.is_empty())
-                        .count() as u32,
+                        .map(<[u16]>::to_vec)
+                        .collect(),
                 );
             }
             if result != CR_BUFFER_SMALL {
@@ -260,7 +261,7 @@ mod native {
             software_truncated,
             software_changes: None,
             keyboard_devices: keyboard_devices(),
-            usb_device_nodes: usb_device_nodes(),
+            usb_device_nodes: usb_ids().map(|ids| ids.len() as u32),
             sources: SOURCES
                 .iter()
                 .map(|&(name, channel, predicate)| source(name, channel, predicate))
@@ -286,6 +287,71 @@ mod native {
             .iter()
             .any(|source| source.state == "available"));
     }
+}
+
+#[derive(Serialize)]
+pub struct UsbChange {
+    observed_at: u64,
+    connected: usize,
+    disconnected: usize,
+}
+
+#[derive(Default, Serialize)]
+pub struct UsbActivity {
+    #[serde(skip)]
+    previous: Option<std::collections::BTreeSet<Vec<u16>>>,
+    recent: std::collections::VecDeque<UsbChange>,
+}
+
+impl UsbActivity {
+    pub fn poll(&mut self) -> bool {
+        #[cfg(windows)]
+        if let Some(current) = native::usb_ids() {
+            return self.observe(current);
+        }
+        false
+    }
+
+    fn observe(&mut self, current: std::collections::BTreeSet<Vec<u16>>) -> bool {
+        let counts = self.previous.as_ref().map(|previous| {
+            (
+                current.difference(previous).count(),
+                previous.difference(&current).count(),
+            )
+        });
+        self.previous = Some(current);
+        let Some((connected, disconnected)) = counts else {
+            return false;
+        };
+        if connected == 0 && disconnected == 0 {
+            return false;
+        }
+        if self.recent.len() == 32 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(UsbChange {
+            observed_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            connected,
+            disconnected,
+        });
+        true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn usb_activity_detects_same_count_replacement_without_serializing_ids() {
+    let mut activity = UsbActivity::default();
+    assert!(!activity.observe([vec![1, 2, 3]].into_iter().collect()));
+    assert!(!activity.observe([vec![1, 2, 3]].into_iter().collect()));
+    assert!(activity.observe([vec![4, 5, 6]].into_iter().collect()));
+    let payload = serde_json::to_value(activity).unwrap();
+    assert!(payload.get("previous").is_none());
+    assert_eq!(payload["recent"][0]["connected"], 1);
+    assert_eq!(payload["recent"][0]["disconnected"], 1);
 }
 
 #[cfg(windows)]

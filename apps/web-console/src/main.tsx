@@ -277,6 +277,25 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
   </>;
 }
 
+function UsbActivityFeed({ token, endpoint }: { token: string; endpoint: Endpoint }) {
+  type UsbSnapshot = { reported_at: string; activity: { recent: { observed_at: number; connected: number; disconnected: number }[] } };
+  const report = useResource<UsbSnapshot | null>(token, `/api/v1/endpoints/${endpoint.endpoint_id}/usb-activity`, 3000);
+  return <section aria-label="Recent USB activity">
+    <h3>Recent USB activity</h3>
+    <p className="muted">Refreshes every 3 seconds. Counts are USB device nodes, not necessarily separate physical devices.</p>
+    {!report ? <p>Loading USB activity…</p> : report.error ? <p role="alert">{report.error}</p> : !report.data ?
+      <p>No changes received yet. Install the updated agent, then plug in or remove a USB device.</p> : <>
+        <small>Received {date(report.data.reported_at)}</small>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Observed</th><th>Connected nodes</th><th>Disconnected nodes</th></tr></thead>
+          <tbody>{report.data.activity.recent.slice().reverse().map((event, index) => <tr key={`${event.observed_at}-${index}`}>
+            <td>{date(new Date(event.observed_at * 1000).toISOString())}</td><td>{event.connected}</td><td>{event.disconnected}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </>}
+  </section>;
+}
+
 function AuditDetails({ token, endpoint, category }: { token: string; endpoint: Endpoint; category: Category }) {
   const snapshot = useResource<AuditSnapshot>(token, "/api/v1/endpoints/" + endpoint.endpoint_id + "/audit");
   if (!snapshot) return <p role="status">Loading Windows audit snapshot…</p>;
@@ -393,7 +412,8 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
   } else if (category === "network" || category === "ssh") {
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {
-    content = <AuditDetails token={token} category={category} endpoint={endpoint} />;
+    content = <>{category === "usb" && <UsbActivityFeed token={token} endpoint={endpoint} />}
+      <AuditDetails token={token} category={category} endpoint={endpoint} /></>;
   }
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
