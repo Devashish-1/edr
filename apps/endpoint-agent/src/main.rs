@@ -28,7 +28,7 @@ struct Enrolled {
     credential: String,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Heartbeat<'a> {
     agent_version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +43,8 @@ struct Heartbeat<'a> {
     protection: Option<protection::ProtectionStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usb_activity: Option<&'a audit::UsbActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_timeline: Option<Vec<audit::AuditSource>>,
 }
 
 fn server_url(value: &str) -> Result<Url, Box<dyn Error>> {
@@ -225,6 +227,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             file_scan: None,
             protection: None,
             usb_activity: None,
+            event_timeline: None,
         })
         .send()?;
     if heartbeat.status() != StatusCode::NO_CONTENT {
@@ -277,6 +280,7 @@ fn monitor(
     usb.poll();
     let mut usb_pending = false;
     let mut usb_retry_at = std::time::Instant::now();
+    let mut next_timeline = std::time::Instant::now();
     while !stop(Duration::ZERO) {
         scans.poll_removable();
         if let Some((summary, interval)) = scans.poll() {
@@ -297,6 +301,7 @@ fn monitor(
             file_scan: pending_scan.as_ref(),
             protection: protection::collect(),
             usb_activity: usb_pending.then_some(&usb),
+            event_timeline: None,
         };
         let mut delivered = false;
         let heartbeat = client
@@ -407,14 +412,30 @@ fn monitor(
             }
             usb_pending |= usb.poll();
             scans.poll_removable();
-            if usb_pending && std::time::Instant::now() >= usb_retry_at {
-                let response = client.post(heartbeat_url.clone())
+            let now = std::time::Instant::now();
+            let timeline = if now >= next_timeline {
+                next_timeline = now + Duration::from_secs(12);
+                audit::timeline()
+            } else {
+                None
+            };
+            let send_usb = usb_pending && now >= usb_retry_at;
+            if send_usb || timeline.is_some() {
+                let response = client
+                    .post(heartbeat_url.clone())
                     .bearer_auth(&enrolled.credential)
-                    .json(&serde_json::json!({ "agent_version": env!("CARGO_PKG_VERSION"), "usb_activity": &usb }))
+                    .json(&Heartbeat {
+                        agent_version: env!("CARGO_PKG_VERSION"),
+                        usb_activity: send_usb.then_some(&usb),
+                        event_timeline: timeline,
+                        ..Heartbeat::default()
+                    })
                     .send();
                 match response {
                     Ok(response) if response.status() == StatusCode::NO_CONTENT => {
-                        usb_pending = false
+                        if send_usb {
+                            usb_pending = false;
+                        }
                     }
                     Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
                         return Err("device credential rejected; monitoring stopped".into())

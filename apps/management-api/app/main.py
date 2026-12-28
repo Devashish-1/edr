@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -156,6 +157,7 @@ class Heartbeat(BaseModel):
     machine_health: MachineHealth | None = None
     machine_audit: MachineAudit | None = None
     usb_activity: UsbActivity | None = None
+    event_timeline: Annotated[list[AuditSource], Field(min_length=1, max_length=8)] | None = None
     file_scan: FileScanSummary | None = None
     protection: ProtectionStatus | None = None
 
@@ -409,6 +411,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 ("endpoint_file_scan", payload.file_scan),
                 ("windows_protection_status", payload.protection),
                 ("windows_usb_activity", payload.usb_activity),
+                ("windows_event_timeline", payload.event_timeline),
             ):
                 if summary is None:
                     continue
@@ -424,6 +427,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                                 WHEN :kind = 'endpoint_file_scan' THEN '00000000-0000-0000-0000-000000000003'::uuid
                                 WHEN :kind = 'windows_protection_status' THEN '00000000-0000-0000-0000-000000000004'::uuid
                                 WHEN :kind = 'windows_usb_activity' THEN '00000000-0000-0000-0000-000000000005'::uuid
+                                WHEN :kind = 'windows_event_timeline' THEN '00000000-0000-0000-0000-000000000006'::uuid
                                 ELSE '00000000-0000-0000-0000-000000000001'::uuid END,
                            :kind, clock_timestamp(), CAST(:summary AS jsonb)
                     FROM public.endpoint_credentials WHERE credential_digest = :credential
@@ -431,7 +435,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     SET occurred_at = EXCLUDED.occurred_at, received_at = EXCLUDED.received_at,
                         payload = EXCLUDED.payload
                     WHERE previous.event_type = EXCLUDED.event_type
-                """), {"summary": summary.model_dump_json(), "credential": digest, "kind": event_type})
+                """), {"summary": (json.dumps({"sources": [source.model_dump() for source in summary]})
+                                    if isinstance(summary, list) else summary.model_dump_json()),
+                        "credential": digest, "kind": event_type})
             headers = {}
             if policy_enabled:
                 network_enabled = connection.execute(text("""
@@ -579,6 +585,21 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 WHERE organization_id = :tenant AND endpoint_id = :endpoint
                   AND event_id = '00000000-0000-0000-0000-000000000005'::uuid
                   AND event_type = 'windows_usb_activity'
+            """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
+        return dict(row) if row is not None else None
+
+    @app.get("/api/v1/endpoints/{endpoint_id}/event-timeline")
+    def endpoint_event_timeline(endpoint_id: UUID, response: Response,
+                                auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        tenant = require_viewer(auth)
+        response.headers["Cache-Control"] = "no-store"
+        with database().connect() as connection:
+            row = connection.execute(text("""
+                SELECT payload->'sources' AS sources, received_at AS reported_at
+                FROM public.endpoint_events
+                WHERE organization_id = :tenant AND endpoint_id = :endpoint
+                  AND event_id = '00000000-0000-0000-0000-000000000006'::uuid
+                  AND event_type = 'windows_event_timeline'
             """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
         return dict(row) if row is not None else None
 

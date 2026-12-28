@@ -138,7 +138,7 @@ print(link)
   };
   if (verifyPolicy) await setNetworkPolicy(0, false);
   const agentOrigin = simulateLostAck ? `http://127.0.0.1:${proxy.address().port}/` : origin;
-  const agent = start(path.join(root, "apps", "endpoint-agent", "target", "release", "esp-agent.exe"), ["--monitor-network"], {
+  const agent = start(process.env.ESP_TEST_AGENT ?? path.join(root, "apps", "endpoint-agent", "target", "release", "esp-agent.exe"), ["--monitor-network"], {
     stdio: ["pipe", "inherit", "inherit"],
     env: { ...process.env, ESP_SERVER_URL: agentOrigin,
       ESP_INSTALLATION_ID: randomUUID(), ESP_EVENT_SPOOL: spoolPath },
@@ -194,6 +194,17 @@ print(link)
   console.log(`PASS: real Windows agent reported ${observations.length} socket observations, event counts, and machine health to the API serving the dashboard`);
   console.log(`PASS: Windows audit reported ${snapshot.audit.software.length} registry applications and ${snapshot.audit.sources.length} source statuses`);
   console.log("Source coverage:", snapshot.audit.sources.map((row) => row.source + "=" + row.state).join(", "));
+  if (process.env.ESP_TEST_EVENT_TIMELINE === "1") {
+    const timeline = await until(async () => {
+      const response = await fetch(new URL(`api/v1/endpoints/${endpoint.endpoint_id}/event-timeline`, origin), { headers });
+      if (!response.ok) throw new Error(`Timeline read failed: ${response.status}`);
+      return await response.json();
+    }, "real Windows event timeline");
+    if (timeline.sources.length !== 8 || !timeline.sources.some((row) => row.source === "kernel" && row.state === "available")) {
+      throw new Error("Expected all Windows event source states and a readable kernel source");
+    }
+    console.log("PASS: live Windows timeline arrived independently of the full inventory heartbeat");
+  }
   if (simulateLostAck) {
     await until(() => replayVerified, "acknowledged replay after dropped response", 180);
     console.log(`PASS: the agent retried ${committedBatch.length} already-committed observations with identical IDs after the first acknowledgment was dropped`);

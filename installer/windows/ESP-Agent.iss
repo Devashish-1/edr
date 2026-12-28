@@ -1,5 +1,5 @@
 #define AgentName "ESP Endpoint Agent"
-#define AgentVersion "0.2.7"
+#define AgentVersion "0.2.8"
 
 [Setup]
 AppId=ESPAgent.Windows

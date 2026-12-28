@@ -277,6 +277,32 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
   </>;
 }
 
+function EventTimeline({ token, endpoint }: { token: string; endpoint: Endpoint }) {
+  type Timeline = { sources: AuditSource[]; reported_at: string };
+  const report = useResource<Timeline | null>(token, `/api/v1/endpoints/${endpoint.endpoint_id}/event-timeline`, 5000);
+  const rows = report?.data?.sources.flatMap((source) => source.recent.map((event) => ({
+    ...event, source: source.source,
+  }))).sort((left, right) => right.occurred_at - left.occurred_at);
+  const name = (source: string) => Object.values(auditCategories).flatMap((category) => category?.sources ?? [])
+    .find(([key]) => key === source)?.[1] ?? source;
+  return <section aria-label="Windows event timeline">
+    <h3>Windows event timeline</h3>
+    <p className="muted">Recent IDs from supported Windows channels. This is a sampled timeline, not a complete event log.</p>
+    {!report ? <p>Loading timeline…</p> : report.error ? <p role="alert">{report.error}</p> : !report.data ?
+      <p>No timeline received yet. This device may need an agent upgrade.</p> : <>
+        <small>Received {date(report.data.reported_at)}</small>
+        {report.data.sources.some((source) => source.state !== "available") && <ul>{report.data.sources.filter((source) => source.state !== "available").map((source) =>
+          <li key={source.source}>{name(source.source)}: {auditSourceStates[source.state] ?? source.state}</li>)}</ul>}
+        {!rows?.length ? <p>No matching events in the latest sample.</p> : <div className="table-wrap"><table>
+          <thead><tr><th>Observed</th><th>Source</th><th>Event ID</th></tr></thead>
+          <tbody>{rows.map((event, index) => <tr key={`${event.source}-${event.occurred_at}-${index}`}>
+            <td>{date(new Date(event.occurred_at * 1000).toISOString())}</td><td>{name(event.source)}</td><td>{event.event_id}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      </>}
+  </section>;
+}
+
 function UsbActivityFeed({ token, endpoint }: { token: string; endpoint: Endpoint }) {
   type UsbSnapshot = { reported_at: string; activity: { recent: { observed_at: number; connected: number; disconnected: number }[] } };
   const report = useResource<UsbSnapshot | null>(token, `/api/v1/endpoints/${endpoint.endpoint_id}/usb-activity`, 3000);
@@ -376,6 +402,7 @@ function Detail({ token, endpoint, category, onCategory }: { token: string; endp
     content = summary ? <><p className="muted">Five-minute sample of critical and error counts, reported {date(endpoint.event_log_reported_at)}. Individual event messages are not collected.</p>
       <dl className="metrics"><div><dt>System</dt><dd>{bounded(summary.system_critical_errors)}</dd></div>
         <div><dt>Application</dt><dd>{bounded(summary.application_critical_errors)}</dd></div></dl></> : <p>No Windows event summary received.</p>;
+    content = <><EventTimeline token={token} endpoint={endpoint} />{content}</>;
   } else if (category === "firewall") {
     const status = endpoint.protection?.firewall;
     content = status ? <>

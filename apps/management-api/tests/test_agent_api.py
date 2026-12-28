@@ -166,6 +166,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert visible.json()[0]["protection"] == protection
         assert visible.json()[0]["protection_reported_at"]
         device = enrolled.json()["endpoint_id"]
+        timeline_route = f"/api/v1/endpoints/{device}/event-timeline"
+        sources = [{"source": "kernel", "state": "available", "count": 1,
+                    "recent": [{"event_id": 41, "occurred_at": 1700000000}]}]
+        assert client.get(timeline_route, headers=viewer_headers).json() is None
+        assert client.post("/api/v1/agent/heartbeat", json={"agent_version": "0.2.8", "event_timeline": sources}, headers=auth).status_code == 204
+        assert client.get(timeline_route, headers=auth).status_code == 401
+        assert client.get(timeline_route, headers=viewer_headers).json()["sources"] == sources
+        assert client.get(f"/api/v1/endpoints/{uuid4()}/event-timeline", headers=viewer_headers).json() is None
         usb_route = f"/api/v1/endpoints/{device}/usb-activity"
         usb = {"recent": [{"observed_at": 1700000000, "connected": 2, "disconnected": 0}]}
         assert client.get(usb_route, headers=viewer_headers).json() is None

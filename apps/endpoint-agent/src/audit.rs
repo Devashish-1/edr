@@ -262,11 +262,15 @@ mod native {
             software_changes: None,
             keyboard_devices: keyboard_devices(),
             usb_device_nodes: usb_ids().map(|ids| ids.len() as u32),
-            sources: SOURCES
-                .iter()
-                .map(|&(name, channel, predicate)| source(name, channel, predicate))
-                .collect(),
+            sources: timeline(),
         }
+    }
+
+    pub fn timeline() -> Vec<AuditSource> {
+        SOURCES
+            .iter()
+            .map(|&(name, channel, predicate)| source(name, channel, predicate))
+            .collect()
     }
 
     #[cfg(test)]
@@ -357,6 +361,16 @@ fn usb_activity_detects_same_count_replacement_without_serializing_ids() {
 #[cfg(windows)]
 pub fn collect() -> Option<MachineAudit> {
     Some(native::collect())
+}
+
+#[cfg(windows)]
+pub fn timeline() -> Option<Vec<AuditSource>> {
+    Some(native::timeline())
+}
+
+#[cfg(not(windows))]
+pub fn timeline() -> Option<Vec<AuditSource>> {
+    None
 }
 
 #[cfg(not(windows))]
