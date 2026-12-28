@@ -64,6 +64,25 @@ def test_cross_origin_viewer_preflight(monkeypatch):
         assert "access-control-allow-origin" not in rejected.headers
 
 
+def test_enrollment_admin_session_is_distinct_from_viewer(monkeypatch):
+    viewer, admin = token_urlsafe(32), token_urlsafe(32)
+    monkeypatch.setenv("ESP_VIEWER_TOKEN", viewer)
+    monkeypatch.setenv("ESP_VIEWER_ORGANIZATION_ID", str(uuid4()))
+    monkeypatch.setenv("ESP_ENROLLMENT_ADMIN_TOKEN", admin)
+    monkeypatch.setenv("ESP_ENROLLMENT_ADMIN_GROUP_ID", str(uuid4()))
+    monkeypatch.setenv("ESP_PUBLIC_API_ORIGIN", "https://esp-api.example")
+    monkeypatch.delenv("ESP_DATABASE_URL", raising=False)
+    with TestClient(create_app()) as client:
+        endpoint = "/api/v1/admin/session"
+        assert client.get(endpoint).status_code == 401
+        assert client.get(endpoint, headers={"Authorization": "Bearer " + viewer}).status_code == 401
+        headers = {"Authorization": "Bearer " + admin}
+        session = client.get(endpoint, headers=headers)
+        assert session.status_code == 204
+        assert session.headers["cache-control"] == "no-store"
+        assert client.get("/api/v1/endpoints", headers=headers).status_code == 503
+
+
 def test_enrollment_heartbeat_and_revocation(monkeypatch):
     url = os.environ.get("ESP_TEST_DATABASE_URL")
     if not url:
@@ -94,6 +113,7 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert client.post(seeds, headers={"Authorization": "Bearer " + admin}).status_code == 401
         issued = client.post(seeds, headers={"Authorization": "Bearer " + enrollment_admin})
         assert issued.status_code == 201
+        assert client.get("/api/v1/endpoints", headers={"Authorization": "Bearer " + enrollment_admin}).status_code == 200
         assert issued.headers["cache-control"] == "no-store"
         assert issued.json()["expires_in_seconds"] == 900
         prefix, token = issued.json()["link"].split("#")

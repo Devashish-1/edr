@@ -220,6 +220,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
         parsed = urlsplit(public_origin)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or public_origin != f"https://{parsed.netloc}":
             raise ValueError("ESP_PUBLIC_API_ORIGIN must be an exact HTTPS origin")
+    enrollment_enabled = (enrollment_digest is not None and enrollment_digest not in (viewer_digest, policy_digest)
+                          and viewer_tenant is not None and seed_group is not None and bool(public_origin))
 
     def database():
         if engine is None:
@@ -227,9 +229,14 @@ def create_app(database_url: str | None = None) -> FastAPI:
         return engine
 
     def require_viewer(auth: HTTPAuthorizationCredentials | None) -> UUID:
-        if viewer_digest is None or viewer_tenant is None:
+        if viewer_tenant is None or (viewer_digest is None and not enrollment_enabled):
             raise HTTPException(404, "Endpoint viewer is disabled")
-        if auth is None or not compare_digest(viewer_digest, credential_digest(auth.credentials)):
+        if auth is None:
+            raise unauthorized()
+        supplied = credential_digest(auth.credentials)
+        is_viewer = viewer_digest is not None and compare_digest(viewer_digest, supplied)
+        is_admin = enrollment_enabled and enrollment_digest is not None and compare_digest(enrollment_digest, supplied)
+        if not (is_viewer or is_admin):
             raise unauthorized()
         return viewer_tenant
 
@@ -240,13 +247,20 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise unauthorized()
         return policy_tenant
 
-    @app.post("/api/v1/admin/seed-links", status_code=201)
-    def create_seed_link(response: Response, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
-        if (enrollment_digest is None or enrollment_digest in (viewer_digest, policy_digest)
-                or viewer_tenant is None or seed_group is None or not public_origin):
+    def require_enrollment_admin(auth: HTTPAuthorizationCredentials | None) -> None:
+        if not enrollment_enabled or enrollment_digest is None:
             raise HTTPException(404, "Enrollment administration is disabled")
         if auth is None or not compare_digest(enrollment_digest, credential_digest(auth.credentials)):
             raise unauthorized()
+
+    @app.get("/api/v1/admin/session", status_code=204)
+    def check_admin_session(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        require_enrollment_admin(auth)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/admin/seed-links", status_code=201)
+    def create_seed_link(response: Response, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        require_enrollment_admin(auth)
         seed = token_urlsafe(32)
         lifetime = 15 * 60
         with database().begin() as connection:

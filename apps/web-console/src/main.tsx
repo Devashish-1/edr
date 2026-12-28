@@ -491,24 +491,25 @@ function Sidebar() {
   </nav>;
 }
 
-function Inventory() {
+function Inventory({ admin }: { admin: string }) {
   const [viewer, setViewer] = useState<{ token: string; revision: number } | null>(null);
+  const access = admin ? { token: admin, revision: 0 } : viewer;
   return <main>
-    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1><Link to="/admin/enrollment">Enrollment admin</Link></header>
-    <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
-      onClear={() => setViewer(null)} />
-    {viewer && <div className="workspace">
+    <header className="masthead"><p>ESP / Fleet management</p><h1>Endpoint inventory</h1><Link to="/admin/enrollment">{admin ? "Enrollment admin" : "Admin sign in"}</Link></header>
+    {!admin && <TokenForm onSubmit={(token) => setViewer((previous) => ({ token, revision: (previous?.revision ?? 0) + 1 }))}
+      onClear={() => setViewer(null)} />}
+    {access && <div className="workspace">
       <Sidebar />
-      <Routes key={viewer.revision}>
-        <Route index element={<Overview token={viewer.token} />} />
-        <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={viewer.token} />} />
+      <Routes key={access.revision}>
+        <Route index element={<Overview token={access.token} />} />
+        <Route path="endpoints/:view?/:deviceId?" element={<Fleet token={access.token} />} />
         <Route path="*" element={<p>Page not found. <Link to="/">Return to overview</Link>.</p>} />
       </Routes>
     </div>}
   </main>;
 }
 
-function EnrollmentAdmin() {
+function EnrollmentAdmin({ admin, onAdmin }: { admin: string; onAdmin: (value: string) => void }) {
   const [credential, setCredential] = useState("");
   const [link, setLink] = useState("");
   const [notice, setNotice] = useState("");
@@ -516,17 +517,24 @@ function EnrollmentAdmin() {
 
   async function generate(event: FormEvent) {
     event.preventDefault();
-    if (apiOrigin === null || !credential.trim() || busy) return;
+    const supplied = admin || credential.trim();
+    if (apiOrigin === null || !supplied || busy) return;
     setBusy(true);
     setLink("");
     setNotice("");
     try {
-      const response = await fetch(`${apiOrigin}/api/v1/admin/seed-links`, {
-        method: "POST", headers: { Authorization: `Bearer ${credential.trim()}` }, cache: "no-store",
+      const response = await fetch(`${apiOrigin}/api/v1/admin/${admin ? "seed-links" : "session"}`, {
+        method: admin ? "POST" : "GET", headers: { Authorization: `Bearer ${supplied}` }, cache: "no-store",
       });
       if (response.status === 404) { setNotice("Enrollment administration is not configured on the server."); return; }
-      if (response.status === 401) { setNotice("Enrollment admin credential rejected."); return; }
+      if (response.status === 401) { onAdmin(""); setNotice("Enrollment admin credential rejected."); return; }
       if (!response.ok) { setNotice("Could not generate a seed link. Try again later."); return; }
+      if (!admin) {
+        onAdmin(supplied);
+        setCredential("");
+        setNotice("Signed in. You can now view inventory or generate a device seed link.");
+        return;
+      }
       const result = await response.json();
       setLink(result.link);
       setNotice("Single use. Expires in 15 minutes. Share privately with the device operator.");
@@ -542,11 +550,15 @@ function EnrollmentAdmin() {
   return <main>
     <header className="masthead"><Link to="/">Endpoint inventory</Link><h1>Enrollment admin</h1></header>
     <form className="token-form" onSubmit={generate}>
-      <label htmlFor="enrollment-credential">Enrollment admin credential</label>
+      {!admin && <label htmlFor="enrollment-credential">Enrollment admin credential</label>}
       <div className="token-controls">
-        <input id="enrollment-credential" type="password" autoComplete="off" spellCheck={false}
-          value={credential} onChange={(event) => setCredential(event.target.value)} required />
-        <button disabled={busy || !credential.trim() || apiOrigin === null}>{busy ? "Generating…" : "Generate seed link"}</button>
+        {!admin && <input id="enrollment-credential" type="password" autoComplete="off" spellCheck={false}
+          value={credential} onChange={(event) => setCredential(event.target.value)} required />}
+        <button disabled={busy || !(admin || credential.trim()) || apiOrigin === null}>
+          {admin ? (busy ? "Generating…" : "Generate seed link") : (busy ? "Signing in…" : "Sign in")}
+        </button>
+        {admin && <button type="button" className="secondary" disabled={busy}
+          onClick={() => { onAdmin(""); setLink(""); setNotice("Signed out."); }}>Sign out</button>}
       </div>
     </form>
     {link && <section className="panel">
@@ -561,8 +573,25 @@ function EnrollmentAdmin() {
   </main>;
 }
 
+const adminStorageKey = `esp.admin.session:${apiOrigin ?? "unconfigured"}`;
+
+function Console() {
+  const [admin, setAdmin] = useState(() => {
+    try { return sessionStorage.getItem(adminStorageKey) ?? ""; }
+    catch { return ""; }
+  });
+  function updateAdmin(value: string) {
+    setAdmin(value);
+    try {
+      if (value) sessionStorage.setItem(adminStorageKey, value);
+      else sessionStorage.removeItem(adminStorageKey);
+    } catch { /* The in-memory session still works when storage is disabled. */ }
+  }
+  return <Routes>
+    <Route path="/admin/enrollment" element={<EnrollmentAdmin admin={admin} onAdmin={updateAdmin} />} />
+    <Route path="/*" element={<Inventory admin={admin} />} />
+  </Routes>;
+}
+
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<HashRouter><Routes>
-  <Route path="/admin/enrollment" element={<EnrollmentAdmin />} />
-  <Route path="/*" element={<Inventory />} />
-</Routes></HashRouter>);
+if (root) createRoot(root).render(<HashRouter><Console /></HashRouter>);
