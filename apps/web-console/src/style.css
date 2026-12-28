@@ -86,3 +86,9 @@ small { display: block; margin-top: .3rem; }
 .investigation-shortcuts a { display: flex; justify-content: space-between; gap: .5rem; padding: .7rem 0; text-decoration: none; border-bottom: 1px solid #293d58; }
 .overview .table-wrap { margin-top: .7rem; }
 @media (max-width: 640px) { .console-shell { padding-inline: .8rem; } .overview-grid { grid-template-columns: 1fr; } }
+
+.live-support textarea { display: block; width: 100%; min-height: 4rem; margin: .4rem 0 .8rem; background: #111d2e; color: inherit; border: 1px solid #4d6687; border-radius: .45rem; padding: .6rem; }
+.live-support video { display: block; width: 100%; max-width: 52rem; margin-top: .8rem; background: #080d16; }
+.live-support button { margin: .4rem .5rem .4rem 0; }
+.live-support fieldset label { display: block; margin: .5rem 0; }
+.live-support-page { max-width: 48rem; margin: 2rem auto; padding: 1rem; }

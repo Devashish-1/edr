@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, Link, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
+import { LiveFeedShare, LiveFeedViewer } from "./live-support";
 import { navigation } from "./navigation";
 import "./style.css";
 
@@ -446,6 +447,8 @@ function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; e
 function RemoteSupport({ hostname }: { hostname: string }) {
   return <details className="remote-support">
     <summary>Remote support</summary>
+    <LiveFeedViewer key={hostname} />
+    <h3>Screen sharing and remote control</h3>
     <p>Use Windows Quick Assist with the person at <strong>{hostname}</strong>. ESP does not send a request or start a session automatically.</p>
     <ol>
       <li>On your Windows PC, open Quick Assist with <kbd>Ctrl</kbd> + <kbd>Win</kbd> + <kbd>Q</kbd> and choose <strong>Help someone</strong>.</li>
@@ -857,6 +860,7 @@ function Console() {
     } catch { /* The in-memory session still works when storage is disabled. */ }
   }
   return <Routes>
+    <Route path="/support/share" element={<LiveFeedShare />} />
     <Route path="/admin/enrollment" element={<EnrollmentAdmin admin={admin} onAdmin={updateAdmin} />} />
     <Route path="/*" element={<Inventory admin={admin} />} />
   </Routes>;
