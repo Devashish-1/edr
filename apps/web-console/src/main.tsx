@@ -322,7 +322,66 @@ function UsbActivityFeed({ token, endpoint }: { token: string; endpoint: Endpoin
   </section>;
 }
 
-function AuditDetails({ token, endpoint, category }: { token: string; endpoint: Endpoint; category: Category }) {
+function SoftwareChangeDraft({ endpoint, apps }: {
+  endpoint: Endpoint;
+  apps: NonNullable<AuditSnapshot["audit"]["software"]>;
+}) {
+  const [action, setAction] = useState("install");
+  const [selection, setSelection] = useState("");
+  const [packageId, setPackageId] = useState("");
+  const [reason, setReason] = useState("");
+  const [notice, setNotice] = useState("");
+  const selected = apps.find(({ name, version }) => JSON.stringify([name, version]) === selection);
+
+  function exportDraft(event: FormEvent) {
+    event.preventDefault();
+    if (!reason.trim() || (action === "install" ? !packageId.trim() : !selected)) return;
+    const draft = {
+      status: "draft",
+      created_at: new Date().toISOString(),
+      endpoint_id: endpoint.endpoint_id,
+      hostname: endpoint.hostname,
+      action,
+      approved_catalog_reference: action === "install" ? packageId.trim() : null,
+      reported_installation: action === "install" ? null : selected,
+      reason: reason.trim(),
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" }));
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = "esp-software-change-draft.json";
+    download.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice("Draft exported. No action was sent to the device.");
+  }
+
+  return <details className="remote-support">
+    <summary>Prepare a software change</summary>
+    <p>Export a draft for review before applying it through your Windows management tool. Inventory names are not verified package or publisher identities.</p>
+    <form onSubmit={exportDraft}>
+      <label>Action <select value={action} onChange={(event) => { setAction(event.target.value); setNotice(""); }}>
+        <option value="install">Install approved package</option>
+        <option value="uninstall">Uninstall reported application</option>
+        <option value="block">Review application block</option>
+      </select></label>
+      {action === "install" ? <label>Package catalog reference <input value={packageId} maxLength={160}
+        onChange={(event) => setPackageId(event.target.value)} required /></label> :
+        <label>Reported application <select value={selection} onChange={(event) => setSelection(event.target.value)} required>
+          <option value="">Select an application</option>
+          {apps.map(({ name, version }) => {
+            const identity = JSON.stringify([name, version]);
+            return <option key={identity} value={identity}>{name}{version ? ` — ${version}` : ""}</option>;
+          })}
+        </select></label>}
+      <label>Reason or policy reference <input value={reason} maxLength={400}
+        onChange={(event) => setReason(event.target.value)} required /></label>
+      <button type="submit">Export review draft</button>
+    </form>
+    {notice && <p role="status">{notice}</p>}
+  </details>;
+}
+
+function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; endpoint: Endpoint; category: Category; isAdmin: boolean }) {
   const snapshot = useResource<AuditSnapshot>(token, "/api/v1/endpoints/" + endpoint.endpoint_id + "/audit");
   if (!snapshot) return <p role="status">Loading Windows audit snapshot…</p>;
   if (snapshot.error) return <p role="alert">{snapshot.error}</p>;
@@ -331,6 +390,7 @@ function AuditDetails({ token, endpoint, category }: { token: string; endpoint: 
   const reported = <small>Snapshot received {date(reported_at)}</small>;
   if (category === "software") {
     return <><p className="muted">Machine-wide 32-bit and 64-bit uninstall registry entries. User-specific installations are not collected.</p>
+      {isAdmin && <SoftwareChangeDraft endpoint={endpoint} apps={audit.software ?? []} />}
       {reported}
       {audit.software_truncated && <p>Inventory capped at 256 entries or the registry scan limit.</p>}
       {audit.software === null ? <p>Windows uninstall registry could not be read.</p> :
@@ -455,7 +515,7 @@ function Detail({ token, endpoint, category, onCategory, isAdmin }: { token: str
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {
     content = <>{category === "usb" && <UsbActivityFeed token={token} endpoint={endpoint} />}
-      <AuditDetails token={token} category={category} endpoint={endpoint} /></>;
+      <AuditDetails token={token} category={category} endpoint={endpoint} isAdmin={isAdmin} /></>;
   }
   return <section className="detail panel">
     <header><div><h2>{endpoint.hostname}</h2><small className="identifier">{endpoint.endpoint_id}</small></div><span className={"status " + endpoint.status}>{endpoint.status}</span></header>
