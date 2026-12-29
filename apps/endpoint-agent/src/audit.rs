@@ -26,6 +26,8 @@ pub struct MachineAudit {
     pub software: Option<Vec<Software>>,
     pub software_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    process_inventory: Option<crate::process_inventory::ProcessInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub software_changes: Option<Vec<SoftwareChange>>,
     keyboard_devices: Option<u32>,
     usb_device_nodes: Option<u32>,
@@ -43,6 +45,7 @@ fn software_history_keeps_baseline_and_ignores_partial_samples(
             version: "1".to_owned(),
         }]),
         software_truncated: false,
+        process_inventory: None,
         software_changes: None,
         keyboard_devices: None,
         usb_device_nodes: None,
@@ -259,6 +262,7 @@ mod native {
         MachineAudit {
             software,
             software_truncated,
+            process_inventory: crate::process_inventory::collect().ok(),
             software_changes: None,
             keyboard_devices: keyboard_devices(),
             usb_device_nodes: usb_ids().map(|ids| ids.len() as u32),

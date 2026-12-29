@@ -169,6 +169,13 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
                 "action": "installed", "software": {"name": "Test package", "version": "1"},
                 "observed_at": int(datetime.now(UTC).timestamp()),
             }],
+            "process_inventory": {
+                "processes": [
+                    {"pid": 10, "name": "parent.exe", "started_at": "2026-01-01T00:00:00Z", "parent_pid": None},
+                    {"pid": 20, "name": "child.exe", "started_at": "2026-01-01T00:00:01Z", "parent_pid": 10},
+                ],
+                "truncated": False,
+            },
             "keyboard_devices": 0,
             "usb_device_nodes": 2,
             "sources": [
@@ -223,6 +230,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         snapshot = client.get(audit_route, headers=viewer_headers)
         assert snapshot.status_code == 200
         assert snapshot.json()["audit"] == machine_audit
+        inventory = machine_audit["process_inventory"]
+        invalid_inventory = {
+            **inventory,
+            "processes": [{**inventory["processes"][0], "parent_pid": 20}, inventory["processes"][1]],
+        }
+        assert client.post("/api/v1/agent/heartbeat", headers=auth, json={
+            **heartbeat, "machine_audit": {**machine_audit, "process_inventory": invalid_inventory},
+        }).status_code == 422
         assert client.get(f"/api/v1/endpoints/{uuid4()}/audit", headers=viewer_headers).json() is None
         assert len(client.get("/api/v1/endpoints?q=TEST-HOST&limit=1", headers=viewer_headers).json()) == 1
         assert client.get("/api/v1/endpoints?q=missing", headers=viewer_headers).json() == []

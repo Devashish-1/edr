@@ -139,7 +139,7 @@ mod native {
         SocketAddr::new(Ipv6Addr::from(address).into(), u16::from_be(port as u16))
     }
 
-    fn process_creation_seconds(pid: u32) -> Option<f64> {
+    pub(crate) fn process_creation_seconds(pid: u32) -> Option<f64> {
         const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
         // The handle grants query-only access; protected/exited processes may be unavailable.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -283,6 +283,9 @@ mod native {
 
 #[cfg(windows)]
 pub use native::collect;
+
+#[cfg(windows)]
+pub(crate) use native::process_creation_seconds;
 
 #[cfg(not(windows))]
 pub fn collect() -> std::io::Result<Vec<Observation>> {

@@ -61,6 +61,10 @@ type AuditSnapshot = {
     software: { name: string; version: string }[] | null;
     software_truncated: boolean;
     software_changes?: { action: "installed" | "uninstalled"; software: { name: string; version: string }; observed_at: number }[] | null;
+    process_inventory?: {
+      processes: { pid: number; name: string; started_at: string | null; parent_pid: number | null }[];
+      truncated: boolean;
+    } | null;
     keyboard_devices: number | null;
     usb_device_nodes: number | null;
     sources: AuditSource[];
@@ -94,6 +98,7 @@ const categories = {
   scans: "File scans",
   firewall: "Firewall health",
   software: "Software inventory",
+  processes: "Process inventory",
   kernel: "Kernel events",
   terminal: "Terminal activity",
   usb: "USB devices",
@@ -428,6 +433,24 @@ function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; e
   if (!snapshot.data) return <p>No audit snapshot received. This device may be running an older agent.</p>;
   const { audit, reported_at } = snapshot.data;
   const reported = <small>Snapshot received {date(reported_at)}</small>;
+  if (category === "processes") {
+    const inventory = audit.process_inventory;
+    if (!inventory) return <p>No process inventory available. The agent may be older or Windows could not read the snapshot.</p>;
+    const names = new Map(inventory.processes.map(process => [process.pid, process.name]));
+    return <>
+      <p className="muted">This is a point-in-time Windows snapshot, not a process start/exit history.</p>
+      {reported}
+      {inventory.truncated && <p>Snapshot limited to 256 processes.</p>}
+      {!inventory.processes.length ? <p>No processes reported.</p> : <div className="table-wrap"><table>
+        <thead><tr><th>Executable</th><th>PID</th><th>Started</th><th>Parent</th></tr></thead>
+        <tbody>{inventory.processes.map(process => <tr key={process.pid}>
+          <td>{process.name}</td><td>{process.pid}</td>
+          <td>{process.started_at ? date(process.started_at) : "Unknown"}</td>
+          <td>{process.parent_pid ? `${names.get(process.parent_pid)} (${process.parent_pid})` : "Unverified"}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </>;
+  }
   if (category === "software") {
     return <><p className="muted">Machine-wide 32-bit and 64-bit uninstall registry entries. User-specific installations are not collected.</p>
       {isAdmin && <SoftwareChangeDraft endpoint={endpoint} apps={audit.software ?? []} />}

@@ -8,6 +8,7 @@ mod eventlog;
 mod file_detection;
 mod health;
 mod network;
+mod process_inventory;
 mod protection;
 mod removable;
 mod scan;

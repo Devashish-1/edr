@@ -132,3 +132,21 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
 - Remaining Batch 05 scope: process creation/exit event collectors, parent
   correlation, behavioral and ransomware evidence, canaries, encrypted backup
   and verified restore, policy/tasks, desktop IPC, and VM acceptance.
+
+### Process inventory continuation
+
+- Native [Tool Help snapshots](https://learn.microsoft.com/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)
+  enumerate up to 256 processes. The agent reports executable basename, PID, and
+  queryable creation time. It omits command lines, arguments, image paths, and memory.
+- A parent PID is reported only when its process is present in the same snapshot
+  and both queried start times support the parent being older than the child.
+  This is snapshot evidence, not an authenticated process-creation event.
+- The existing authenticated audit heartbeat stores the optional inventory in
+  PostgreSQL without a schema migration. The dashboard exposes it under
+  Devices → Process inventory and distinguishes missing and truncated reports.
+  The API tests verify persistence and reject a relationship to a newer process.
+- Deploy the updated API before rolling out an agent that sends the new field.
+  Process creation/exit history, ETW/Sysmon, and the Batch 05 protection and
+  recovery engines remain pending.
+- Verification: four isolated native collector tests passed on Windows, six API
+  tests passed on a disposable PGlite database, and the web build passed.

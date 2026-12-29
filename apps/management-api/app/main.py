@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -84,10 +84,37 @@ class AuditSource(BaseModel):
         return self
 
 
+class ProcessInventoryEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pid: Annotated[int, Field(strict=True, ge=1, le=2**32 - 1)]
+    name: Annotated[str, StringConstraints(min_length=1, max_length=260)]
+    started_at: AwareDatetime | None
+    parent_pid: Annotated[int, Field(strict=True, ge=1, le=2**32 - 1)] | None
+
+
+class ProcessInventory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    processes: Annotated[list[ProcessInventoryEntry], Field(max_length=256)]
+    truncated: bool
+
+    @model_validator(mode="after")
+    def validate_relationships(self):
+        by_pid = {process.pid: process for process in self.processes}
+        if len(by_pid) != len(self.processes):
+            raise ValueError("Duplicate PID in process inventory")
+        for process in self.processes:
+            if process.parent_pid is not None:
+                parent = by_pid.get(process.parent_pid)
+                if not parent or not parent.started_at or not process.started_at or parent.started_at >= process.started_at:
+                    raise ValueError("Parent must be an older process in the same snapshot")
+        return self
+
+
 class MachineAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     software: Annotated[list[InstalledSoftware], Field(max_length=256)] | None
     software_truncated: bool
+    process_inventory: ProcessInventory | None = None
     software_changes: Annotated[list[SoftwareChange], Field(max_length=128)] | None = None
     keyboard_devices: Annotated[int, Field(strict=True, ge=0, le=2048)] | None
     usb_device_nodes: Annotated[int, Field(strict=True, ge=0, le=131072)] | None
