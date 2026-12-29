@@ -87,6 +87,7 @@ type Observation = {
 const categories = {
   overview: "Overview",
   network: "Network and ports",
+  detections: "Network detections",
   ssh: "SSH port observations",
   events: "Windows events",
   scans: "File scans",
@@ -276,6 +277,42 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
           </tr>)}</tbody>
         </table></div>}
     <Pager page={page} onChange={setPage} hasNext={(rows?.length ?? 0) > pageSize} />
+  </>;
+}
+
+function NetworkFindings({ token, endpoint }: { token: string; endpoint: Endpoint }) {
+  const result = useResource<{
+    window_minutes: number;
+    observations_evaluated: number;
+    sample_limited: boolean;
+    findings: {
+      rule_id: "destination-port-fanout" | "destination-host-fanout";
+      process_id: number;
+      process_started_at: string | null;
+      target: string;
+      distinct_values: number;
+      first_seen: string;
+      last_seen: string;
+    }[];
+  }>(token, `/api/v1/endpoints/${endpoint.endpoint_id}/network-findings`);
+  const report = result?.data;
+  return <>
+    <p className="muted">Scan-like TCP patterns inferred from socket metadata. A finding is not proof of malicious activity and does not trigger a block.</p>
+    {!result && <p role="status">Loading network detections…</p>}
+    {result?.error && <p role="alert">{result.error}</p>}
+    {report && <>
+      <p>Evaluated {report.observations_evaluated.toLocaleString()} eligible observations from the last {report.window_minutes} minutes.
+        {report.sample_limited && " Sample limit reached; coverage is partial."}</p>
+      {!report.findings.length && <p>{report.observations_evaluated ? "No patterns matched." : "No recent observations with process identity."}</p>}
+      {report.findings.length > 0 && <ul>{report.findings.map(finding => <li
+        key={`${finding.rule_id}:${finding.process_id}:${finding.process_started_at}:${finding.target}`}>
+        <strong>{finding.rule_id === "destination-port-fanout"
+          ? `${finding.distinct_values} distinct ports on ${finding.target}`
+          : `${finding.distinct_values} distinct hosts on TCP port ${finding.target}`}</strong>
+        {" · "}PID {finding.process_id} ({finding.process_started_at ? "started " + date(finding.process_started_at) : "start time unavailable; PID may have been reused"})
+        {" · "}{date(finding.first_seen)} to {date(finding.last_seen)}
+      </li>)}</ul>}
+    </>}
   </>;
 }
 
@@ -515,6 +552,8 @@ function Detail({ token, endpoint, category, onCategory, isAdmin }: { token: str
         <div><dt>Last reported</dt><dd>{date(endpoint.protection_reported_at ?? null)}</dd></div>
       </dl>{content}</>;
     }
+  } else if (category === "detections") {
+    content = <NetworkFindings token={token} endpoint={endpoint} />;
   } else if (category === "network" || category === "ssh") {
     content = <Connections key={category} token={token} endpoint={endpoint} ssh={category === "ssh"} />;
   } else {

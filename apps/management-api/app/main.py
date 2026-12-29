@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints,
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from .detection import network_findings
+from .hardening import ApiHardening
 from .network import NetworkObservation, store_observation
 
 
@@ -203,8 +205,9 @@ def unauthorized() -> HTTPException:
 
 def create_app(database_url: str | None = None) -> FastAPI:
     url = database_url or os.environ.get("ESP_DATABASE_URL")
-    engine = create_engine(url, pool_pre_ping=True, hide_parameters=True) if url else None
+    engine = create_engine(url, pool_pre_ping=True, pool_timeout=5, hide_parameters=True) if url else None
     app = FastAPI(title="ESP Management API")
+    app.add_middleware(ApiHardening)
     console_origin = os.environ.get("ESP_FRONTEND_ORIGIN")
     if console_origin:
         parsed_origin = urlsplit(console_origin)
@@ -650,6 +653,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   AND event_type = 'windows_event_timeline'
             """), {"tenant": tenant, "endpoint": endpoint_id}).mappings().one_or_none()
         return dict(row) if row is not None else None
+
+    @app.get("/api/v1/endpoints/{endpoint_id}/network-findings")
+    def endpoint_network_findings(
+        endpoint_id: UUID,
+        auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ):
+        tenant = require_viewer(auth)
+        with database().connect() as connection:
+            return network_findings(connection, tenant, endpoint_id)
 
     @app.get("/api/v1/network-observations")
     def list_network_observations(

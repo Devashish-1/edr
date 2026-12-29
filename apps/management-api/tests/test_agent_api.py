@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from app.hardening import MAX_REQUEST_BYTES
 from app.main import create_app
 
 
@@ -23,6 +24,28 @@ def scan_report():
         "configuration_error": False,
         "selection_limited": False,
     }
+
+
+def test_api_request_limits_and_response_headers(monkeypatch):
+    monkeypatch.delenv("ESP_DATABASE_URL", raising=False)
+    monkeypatch.setenv("ESP_FRONTEND_ORIGIN", "https://esp-test.vercel.app")
+    with TestClient(create_app()) as client:
+        route = "/api/v1/agent/heartbeat"
+        headers = {"Content-Type": "application/json", "Origin": "https://esp-test.vercel.app"}
+        body = b'{"agent_version":"1"}'
+
+        for content in (b" " * (MAX_REQUEST_BYTES + 1), iter((b" " * MAX_REQUEST_BYTES, b" "))):
+            rejected = client.post(route, content=content, headers=headers)
+            assert rejected.status_code == 413
+            assert rejected.headers["cache-control"] == "no-store"
+            assert rejected.headers["access-control-allow-origin"] == headers["Origin"]
+
+        accepted_size = client.post(route, content=body.ljust(MAX_REQUEST_BYTES), headers=headers)
+        assert accepted_size.status_code == 401
+        assert accepted_size.headers["cache-control"] == "no-store"
+        assert accepted_size.headers["x-content-type-options"] == "nosniff"
+        assert accepted_size.headers["x-frame-options"] == "DENY"
+        assert accepted_size.headers["referrer-policy"] == "no-referrer"
 
 
 def test_invalid_scan_summary_is_rejected(monkeypatch):
@@ -273,6 +296,25 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
             """), {"tenant": foreign_tenant, "device": foreign_device, "observation": uuid4()})
         assert client.get("/api/v1/endpoints?q=foreign-host", headers=viewer_headers).json() == []
         assert client.get(f"/api/v1/network-observations?endpoint_id={foreign_device}", headers=viewer_headers).json() == []
+        detections = f"/api/v1/endpoints/{device}/network-findings"
+        assert client.get(detections, headers=auth).status_code == 401
+        assert client.get(detections, headers=viewer_headers).json()["findings"] == []
+        sample = [
+            {**observation, "observation_id": str(uuid4()), "remote_address": "2001:db8::2",
+             "remote_port": port, "process_id": 42}
+            for port in [*range(1000, 1015), 1000]
+        ]
+        assert client.post(batch_url, json=sample, headers=auth).status_code == 200
+        report = client.get(detections, headers=viewer_headers)
+        assert report.status_code == 200
+        finding, = report.json()["findings"]
+        assert (finding["rule_id"], finding["distinct_values"], finding["process_id"]) == (
+            "destination-port-fanout", 15, 42,
+        )
+        assert client.get(
+            f"/api/v1/endpoints/{foreign_device}/network-findings", headers=viewer_headers,
+        ).json()["findings"] == []
+
         assert client.get(overview, headers=viewer_headers).json()["enrolled"] == 1
         with engine.begin() as db:
             row = db.execute(text("""
