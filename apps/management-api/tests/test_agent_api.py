@@ -169,6 +169,12 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
                 "action": "installed", "software": {"name": "Test package", "version": "1"},
                 "observed_at": int(datetime.now(UTC).timestamp()),
             }],
+            "canary": {"state": "changed"},
+            "process_activity": {"source": "process_lifecycle", "state": "available", "count": 2,
+                                 "recent": [{"event_id": 4688, "occurred_at": 1700000000},
+                                            {"event_id": 4689, "occurred_at": 1700000001}]},
+            "protected_folder_activity": {"source": "controlled_folder_access", "state": "available", "count": 1,
+                                          "recent": [{"event_id": 1123, "occurred_at": 1700000000}]},
             "network_interfaces": {
                 "interfaces": [
                     {"index": 3, "alias": "Test interface", "status": "up", "mtu": 1500,

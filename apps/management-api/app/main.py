@@ -70,7 +70,7 @@ class WindowsAuditEvent(BaseModel):
 
 class AuditSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    source: Literal["kernel", "terminal", "usb", "file_shares", "install", "remove", "applocker", "code_integrity"]
+    source: Literal["kernel", "terminal", "usb", "file_shares", "install", "remove", "applocker", "code_integrity", "process_lifecycle", "controlled_folder_access"]
     state: Literal["available", "disabled", "access_denied", "missing", "unavailable"]
     count: Annotated[int, Field(strict=True, ge=0, le=100)] | None
     recent: Annotated[list[WindowsAuditEvent], Field(max_length=8)]
@@ -135,16 +135,37 @@ class NetworkInterfaceSnapshot(BaseModel):
     truncated: bool
 
 
+class CanaryStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["intact", "changed", "missing", "unavailable", "invalid_configuration"]
+
+
 class MachineAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     software: Annotated[list[InstalledSoftware], Field(max_length=256)] | None
     software_truncated: bool
     process_inventory: ProcessInventory | None = None
     network_interfaces: NetworkInterfaceSnapshot | None = None
+    process_activity: AuditSource | None = None
+    protected_folder_activity: AuditSource | None = None
+    canary: CanaryStatus | None = None
     software_changes: Annotated[list[SoftwareChange], Field(max_length=128)] | None = None
     keyboard_devices: Annotated[int, Field(strict=True, ge=0, le=2048)] | None
     usb_device_nodes: Annotated[int, Field(strict=True, ge=0, le=131072)] | None
     sources: Annotated[list[AuditSource], Field(max_length=8)]
+
+    @model_validator(mode="after")
+    def validate_security_event_sources(self):
+        expected = (
+            (self.process_activity, "process_lifecycle", {4688, 4689}),
+            (self.protected_folder_activity, "controlled_folder_access", {1123, 1124, 1127, 1128}),
+        )
+        for report, source, event_ids in expected:
+            if report is not None and (
+                report.source != source or any(event.event_id not in event_ids for event in report.recent)
+            ):
+                raise ValueError("Unexpected security event source or event ID")
+        return self
 
     @model_validator(mode="after")
     def validate_sources(self):

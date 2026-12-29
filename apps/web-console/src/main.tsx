@@ -61,6 +61,9 @@ type AuditSnapshot = {
     software: { name: string; version: string }[] | null;
     software_truncated: boolean;
     software_changes?: { action: "installed" | "uninstalled"; software: { name: string; version: string }; observed_at: number }[] | null;
+    process_activity?: AuditSource | null;
+    protected_folder_activity?: AuditSource | null;
+    canary?: { state: "intact" | "changed" | "missing" | "unavailable" | "invalid_configuration" } | null;
     network_interfaces?: {
       truncated: boolean;
       interfaces: { index: number; alias: string; status: string; mtu: number; received_bytes: string; sent_bytes: string }[];
@@ -102,6 +105,7 @@ const categories = {
   events: "Windows events",
   scans: "File scans",
   firewall: "Firewall health",
+  canary: "File protection signals",
   software: "Software inventory",
   processes: "Process inventory",
   kernel: "Kernel events",
@@ -438,6 +442,31 @@ function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; e
   if (!snapshot.data) return <p>No audit snapshot received. This device may be running an older agent.</p>;
   const { audit, reported_at } = snapshot.data;
   const reported = <small>Snapshot received {date(reported_at)}</small>;
+  if (category === "canary") {
+    const state = audit.canary?.state;
+    const activity = audit.protected_folder_activity;
+    const labels = {
+      intact: "Matches baseline",
+      changed: "File contents changed",
+      missing: "File not found",
+      unavailable: "Integrity check unavailable",
+      invalid_configuration: "Invalid canary configuration",
+    };
+    return <>
+      <h4>Canary integrity</h4>
+      <p>{state ? labels[state] : "No canary check reported."}</p>
+      {reported}
+      <p className="muted">A changed or missing canary is an investigation signal, not a ransomware verdict.</p>
+      <h4>Windows Controlled Folder Access</h4>
+      {!activity ? <p>No Defender audit status reported.</p> : activity.state !== "available"
+        ? <p>Defender event log: {activity.state.replaceAll("_", " ")}.</p>
+        : activity.recent.length === 0 ? <p>No recent audit or block events reported. This does not verify that protection is enabled.</p>
+        : <ul>{activity.recent.map((event, index) => <li key={index}>
+          {event.event_id === 1123 || event.event_id === 1127 ? "Blocked by Defender" : "Audited by Defender"}
+          {" — "}{date(new Date(event.occurred_at * 1000).toISOString())} (event {event.event_id})
+        </li>)}</ul>}
+    </>;
+  }
   if (category === "interfaces") {
     const snapshot = audit.network_interfaces;
     if (!snapshot) return <p>No interface snapshot available. The agent may be older or Windows could not read the interface table.</p>;
@@ -456,11 +485,23 @@ function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; e
   }
   if (category === "processes") {
     const inventory = audit.process_inventory;
-    if (!inventory) return <p>No process inventory available. The agent may be older or Windows could not read the snapshot.</p>;
+    const activity = audit.process_activity;
+    const history = <section>
+      <h4>Recent process start and exit events</h4>
+      <p className="muted">Windows Security audit metadata only. Recent events do not identify individual processes and require process auditing and Security log access.</p>
+      {!activity ? <p>No process audit status reported.</p> : activity.state !== "available"
+        ? <p>Security log: {activity.state.replaceAll("_", " ")}.</p>
+        : activity.recent.length === 0 ? <p>No recent audit events reported.</p>
+        : <ul>{activity.recent.map((event, index) => <li key={index}>
+          {event.event_id === 4688 ? "Process started" : "Process exited"} — {date(new Date(event.occurred_at * 1000).toISOString())}
+        </li>)}</ul>}
+    </section>;
+    if (!inventory) return <><p>No process inventory available. The agent may be older or Windows could not read the snapshot.</p>{reported}{history}</>;
     const names = new Map(inventory.processes.map(process => [process.pid, process.name]));
     return <>
       <p className="muted">This is a point-in-time Windows snapshot, not a process start/exit history.</p>
       {reported}
+      {history}
       {inventory.truncated && <p>Snapshot limited to 256 processes.</p>}
       {!inventory.processes.length ? <p>No processes reported.</p> : <div className="table-wrap"><table>
         <thead><tr><th>Executable</th><th>PID</th><th>Started</th><th>Parent</th></tr></thead>

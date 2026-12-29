@@ -33,6 +33,12 @@ pub struct MachineAudit {
     usb_device_nodes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_interfaces: Option<crate::interfaces::InterfaceSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_activity: Option<AuditSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protected_folder_activity: Option<AuditSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canary: Option<crate::canary::CanaryStatus>,
     sources: Vec<AuditSource>,
 }
 
@@ -52,6 +58,9 @@ fn software_history_keeps_baseline_and_ignores_partial_samples(
         keyboard_devices: None,
         usb_device_nodes: None,
         network_interfaces: None,
+        process_activity: None,
+        protected_folder_activity: None,
+        canary: None,
         sources: Vec::new(),
     };
     spool.track_software(&mut audit)?;
@@ -117,7 +126,7 @@ mod native {
             Ok(true) => eventlog::audit(channel, &query),
             // A Security channel reader need not have access to its configuration.
             // Let the event query itself enforce the service's read permission.
-            Err(error) if name == "file_shares" && error.raw_os_error() == Some(5) => {
+            Err(error) if channel == "Security" && error.raw_os_error() == Some(5) => {
                 eventlog::audit(channel, &query)
             }
             Err(error) => Err(error),
@@ -270,6 +279,14 @@ mod native {
             keyboard_devices: keyboard_devices(),
             usb_device_nodes: usb_ids().map(|ids| ids.len() as u32),
             network_interfaces: crate::interfaces::collect().ok(),
+            process_activity: Some(source("process_lifecycle", "Security",
+                "Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4688 or EventID=4689)")),
+            protected_folder_activity: Some(source(
+                "controlled_folder_access",
+                "Microsoft-Windows-Windows Defender/Operational",
+                "EventID=1123 or EventID=1124 or EventID=1127 or EventID=1128",
+            )),
+            canary: crate::canary::collect(),
             sources: timeline(),
         }
     }

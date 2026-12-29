@@ -120,6 +120,14 @@ pub fn prepare_spool() -> Result<()> {
 }
 
 fn crypt(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+    crypt_with_scope(input, protect, CRYPTPROTECT_LOCAL_MACHINE)
+}
+
+pub(crate) fn crypt_user(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+    crypt_with_scope(input, protect, 0)
+}
+
+fn crypt_with_scope(input: &[u8], protect: bool, scope: u32) -> io::Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: input.len() as u32,
         pbData: input.as_ptr().cast_mut(),
@@ -134,7 +142,7 @@ fn crypt(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
                 null(),
                 null(),
                 null(),
-                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
+                scope | CRYPTPROTECT_UI_FORBIDDEN,
                 &mut output,
             )
         } else {

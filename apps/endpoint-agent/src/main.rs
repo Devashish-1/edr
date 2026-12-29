@@ -4,6 +4,9 @@ use std::{env, error::Error, io, process::ExitCode, time::Duration};
 use uuid::Uuid;
 
 mod audit;
+#[cfg(windows)]
+mod backup;
+mod canary;
 mod eventlog;
 mod file_detection;
 mod health;
@@ -136,6 +139,27 @@ fn enroll(client: &Client, server: &Url, seed: &str) -> Result<Enrolled, Box<dyn
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
+    #[cfg(windows)]
+    if let Some(action) = command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        if matches!(action, "--backup-file" | "--restore-file") {
+            let usage = "usage: --backup-file <source> <new archive> or --restore-file <archive> <new output>";
+            let source = args.next().ok_or(usage)?;
+            let destination = args.next().ok_or(usage)?;
+            if args.next().is_some() {
+                return Err(usage.into());
+            }
+            let (source, destination) = (
+                std::path::Path::new(&source),
+                std::path::Path::new(&destination),
+            );
+            if action == "--backup-file" {
+                backup::create(source, destination)?;
+            } else {
+                backup::restore(source, destination)?;
+            }
+            return Ok(());
+        }
+    }
     if command.as_deref() == Some(std::ffi::OsStr::new("--scan-config-now")) {
         let usage = "usage: --scan-config-now <scan-config.json>";
         let config = args.next().ok_or(usage)?;
