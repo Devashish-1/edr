@@ -109,3 +109,26 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
 - Added a bounded, read-only SHA-256 scan of one explicitly selected file using an administrator-supplied JSON signature manifest. Match and no-match results are distinct; neither result represents independent malware classification. The scanner does not run, quarantine, or upload the file.
 - The optimized Windows binary and eight existing Rust tests passed. A separate Windows smoke test verified a real on-disk harmless match against an independently calculated SHA-256, a no-match for different bytes, and rejection of a directory and an empty manifest. The smoke test is configured in Windows CI.
 - Since this checkpoint, endpoint-local YARA-X, static heuristics, locally configured scheduled scans, and latest-result dashboard reporting were added. Signed rule updates, centrally managed scan schedules, and real-time scanning are not implemented.
+
+## Batch 05 checkpoint: process identity for network observations
+
+- The Windows socket collector now queries process creation times with
+  [GetProcessTimes](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+  using query-only handles. The sampled PID comes from Windows
+  [owner-PID socket tables](https://learn.microsoft.com/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable).
+  Lookups are deduplicated per collection, and unavailable results stay absent.
+- A creation time newer than the sample cutoff is rejected rather than attached
+  to a potentially recycled PID. This is best-effort snapshot correlation, not
+  a verified process lifecycle or parent/child timeline.
+- The existing queue and authenticated ingest carry the optional start time.
+  PostgreSQL already stores it; the inventory API and Network and ports view
+  now expose it. Existing findings group by endpoint, PID, and known creation
+  time; older data still shows its PID reuse limitation.
+- Backend integration tests passed against a disposable PGlite database,
+  including timestamp preservation through ingestion, listing and findings.
+  Web and desktop frontend builds passed.
+  Three isolated Windows collector tests passed, including a read-only native lookup
+  on the actual test process and a live socket-table read without uploading.
+- Remaining Batch 05 scope: process creation/exit event collectors, parent
+  correlation, behavioral and ransomware evidence, canaries, encrypted backup
+  and verified restore, policy/tasks, desktop IPC, and VM acceptance.

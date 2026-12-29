@@ -1,5 +1,5 @@
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -299,15 +299,22 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         detections = f"/api/v1/endpoints/{device}/network-findings"
         assert client.get(detections, headers=auth).status_code == 401
         assert client.get(detections, headers=viewer_headers).json()["findings"] == []
+        process_started = datetime.now(UTC).replace(microsecond=123456) - timedelta(seconds=10)
         sample = [
             {**observation, "observation_id": str(uuid4()), "remote_address": "2001:db8::2",
-             "remote_port": port, "process_id": 42}
+             "remote_port": port, "process_id": 42, "process_started_at": process_started.timestamp()}
             for port in [*range(1000, 1015), 1000]
         ]
         assert client.post(batch_url, json=sample, headers=auth).status_code == 200
         report = client.get(detections, headers=viewer_headers)
         assert report.status_code == 200
         finding, = report.json()["findings"]
+        assert datetime.fromisoformat(finding["process_started_at"]) == process_started
+        observed = client.get("/api/v1/network-observations", headers=viewer_headers).json()
+        assert any(
+            row["process_id"] == 42 and datetime.fromisoformat(row["process_started_at"]) == process_started
+            for row in observed
+        )
         assert (finding["rule_id"], finding["distinct_values"], finding["process_id"]) == (
             "destination-port-fanout", 15, 42,
         )

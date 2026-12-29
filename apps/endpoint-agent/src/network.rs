@@ -11,12 +11,15 @@ pub struct Observation {
     remote_address: Option<String>,
     remote_port: Option<u16>,
     process_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_started_at: Option<f64>,
 }
 
 #[cfg(windows)]
 mod native {
     use super::Observation;
     use std::{
+        collections::HashMap,
         ffi::c_void,
         io,
         mem::{offset_of, size_of},
@@ -25,9 +28,10 @@ mod native {
     };
     use uuid::Uuid;
     use windows_sys::Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, NO_ERROR},
         NetworkManagement::IpHelper::*,
         Networking::WinSock::{AF_INET, AF_INET6},
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
 
     const MAX_TABLE_BYTES: u32 = 4 * 1024 * 1024;
@@ -135,6 +139,25 @@ mod native {
         SocketAddr::new(Ipv6Addr::from(address).into(), u16::from_be(port as u16))
     }
 
+    fn process_creation_seconds(pid: u32) -> Option<f64> {
+        const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+        // The handle grants query-only access; protected/exited processes may be unavailable.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut times = [FILETIME::default(); 4];
+        let [creation, exit, kernel, user] = &mut times;
+        let ok = unsafe {
+            let ok = GetProcessTimes(process, creation, exit, kernel, user);
+            CloseHandle(process);
+            ok != 0
+        };
+        let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+        let elapsed = ticks.checked_sub(UNIX_EPOCH_TICKS)?;
+        ok.then_some(elapsed as f64 / 10_000_000.0)
+    }
+
     fn observation(
         observed_at: u64,
         transport: &'static str,
@@ -153,6 +176,7 @@ mod native {
             remote_address: remote.map(|addr| addr.ip().to_string()),
             remote_port: remote.map(|addr| addr.port()),
             process_id,
+            process_started_at: None,
         }
     }
 
@@ -210,6 +234,17 @@ mod native {
                 row.dwOwningPid,
             ));
         }
+        // Do not attach a process created after collection began: the PID
+        // may have been recycled between the socket snapshot and lookup.
+        let mut starts = HashMap::new();
+        for row in &mut observations {
+            if row.process_id != 0 && row.remote_address.is_some() {
+                row.process_started_at = *starts.entry(row.process_id).or_insert_with(|| {
+                    process_creation_seconds(row.process_id)
+                        .filter(|&started| started <= now as f64)
+                });
+            }
+        }
         Ok(observations)
     }
 
@@ -224,6 +259,17 @@ mod native {
                 v4(address, 443u16.to_be().into()).to_string(),
                 "127.0.0.1:443"
             );
+        }
+
+        #[test]
+        fn queries_real_current_process_creation_time() {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let started = process_creation_seconds(std::process::id()).unwrap();
+            assert!((now - 300.0..=now).contains(&started));
+            assert!(process_creation_seconds(0).is_none());
         }
 
         #[test]

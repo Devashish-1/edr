@@ -678,7 +678,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
             return [dict(row) for row in connection.execute(text("""
                 SELECT n.endpoint_id, n.observation_id, e.hostname, n.observed_at, n.received_at,
                     n.observation_source, n.transport, host(n.local_address) AS local_address,
-                    n.local_port, host(n.remote_address) AS remote_address, n.remote_port, n.process_id
+                    n.local_port, host(n.remote_address) AS remote_address, n.remote_port, n.process_id, n.process_started_at
                 FROM public.network_connection_observations n
                 JOIN public.endpoints e ON (e.organization_id, e.id) = (n.organization_id, n.endpoint_id)
                 WHERE n.organization_id = :tenant

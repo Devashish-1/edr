@@ -82,6 +82,7 @@ type Observation = {
   remote_address: string | null;
   remote_port: number | null;
   process_id: number | null;
+  process_started_at?: string | null;
 };
 
 const categories = {
@@ -273,7 +274,7 @@ function Connections({ token, endpoint, ssh }: { token: string; endpoint: Endpoi
             <td>{date(row.observed_at)}</td><td>{date(row.received_at ?? null)}</td><td>{row.transport.toUpperCase()}</td>
             <td>{socket(row.local_address, row.local_port)}</td>
             <td>{row.remote_address ? socket(row.remote_address, row.remote_port) : "Not reported"}</td>
-            <td>{row.process_id ?? "—"}</td><td>{row.observation_source === "socket_snapshot" ? "Socket sample" : "OS event"}</td>
+            <td>{row.process_id ?? "—"}{row.process_started_at && <small className="identifier">Started {date(row.process_started_at)}</small>}</td><td>{row.observation_source === "socket_snapshot" ? "Socket sample" : "OS event"}</td>
           </tr>)}</tbody>
         </table></div>}
     <Pager page={page} onChange={setPage} hasNext={(rows?.length ?? 0) > pageSize} />
