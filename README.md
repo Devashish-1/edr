@@ -22,6 +22,26 @@ The separate **Enrollment admin** page (`/#/admin/enrollment`) can also issue li
 Then run `& "$env:ProgramFiles/ESP Agent/esp-agent.exe" --start-service`. Successful startup switches the service to automatic start. Uninstall stops and unregisters the service and deletes protected local enrollment state. Revoke the endpoint server-side if it should no longer be trusted.
 
 Starting with 0.2.4, run Setup directly over an existing Setup-managed installation to upgrade without re-enrolling. Setup stops the agent temporarily, replaces only the executable, and restarts it if it was running. The encrypted enrollment state and queue are not replaced. A stopped service remains stopped. Setup rejects downgrades based on the registered installer version. Use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="<path>"` for managed deployments. If power loss interrupts an upgrade, do not uninstall; retain the enrollment state and the executable backup for recovery.
+### Automatic Windows updates
+
+Automatic updates are opt-in. Publish the Authenticode-signed Setup EXE at a stable,
+direct HTTPS URL (no redirects or credentials). During the initial managed deployment,
+pass both options to Setup:
+
+    ESP-Setup-x64.exe /VERYSILENT /NORESTART /ESPUpdateUrl="https://packages.example.com/ESP-Setup-x64.exe" /ESPUpdatePublisherSha256=<64-hex-sha256-of-signer-certificate-DER>
+
+For existing installations that already include the updater, an elevated administrator
+can run the installed updater with `-Enable -PackageUrl <url> -PublisherSha256 <pin>`.
+The pin hashes the publisher certificate, not the installer file. Each release must
+have a higher Setup product version and be signed by that certificate. Publish each
+new signed EXE at the same URL. For a publisher certificate rotation, reconfigure the
+devices through your existing management channel before publishing with the new
+certificate. Unsigned CI artifacts are not eligible.
+
+The scheduled task checks daily with a staggered start and installs using the same
+in-place Setup path. Run the installed updater with `-Disable` to remove the task;
+uninstall also removes it.
+
 
 ## Local Windows desktop status
 

@@ -18,8 +18,11 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\esp-agent.exe
+VersionInfoProductName={#AgentName}
+VersionInfoProductTextVersion={#AgentVersion}
 
 [Files]
+Source: "ESP-Update.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not Upgrading
 Source: "..\..\apps\endpoint-agent\target\release\esp-agent.exe"; DestName: "esp-agent-upgrade.exe"; Flags: dontcopy
 
@@ -32,10 +35,22 @@ Type: dirifempty; Name: "{app}\esp-agent.queue"
 [Code]
 var
   ExistingAgent: Boolean;
+  UpdateUrl, UpdatePublisher: String;
 
 function Upgrading(): Boolean;
 begin
   Result := ExistingAgent;
+end;
+
+function OnlyContains(Value, Allowed: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to Length(Value) do
+    if Pos(Copy(Value, I, 1), Allowed) = 0 then
+      exit;
+  Result := True;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -44,6 +59,16 @@ var
   Existing, Incoming: Int64;
 begin
   Result := '';
+  UpdateUrl := ExpandConstant('{param:ESPUpdateUrl|}');
+  UpdatePublisher := ExpandConstant('{param:ESPUpdatePublisherSha256|}');
+  if (UpdateUrl <> '') or (UpdatePublisher <> '') then begin
+    if (Pos('https://', UpdateUrl) <> 1) or
+      not OnlyContains(UpdateUrl, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/%~+@=-') or
+      (Length(UpdatePublisher) <> 64) or not OnlyContains(UpdatePublisher, '0123456789abcdefABCDEF') then begin
+      Result := 'Supply a direct HTTPS update package URL and a SHA-256 publisher certificate pin.';
+      exit;
+    end;
+  end;
   ExistingAgent := FileExists(ExpandConstant('{app}\esp-agent.exe'));
   if not Upgrading() then
     exit;
@@ -82,12 +107,28 @@ begin
       ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
       RaiseException('ESP service registration failed. Review the setup log before retrying.');
   end;
+  if UpdateUrl <> '' then begin
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ' +
+      AddQuotes(ExpandConstant('{app}\ESP-Update.ps1')) + ' -Enable -PackageUrl ' +
+      AddQuotes(UpdateUrl) + ' -PublisherSha256 ' + UpdatePublisher, '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      RaiseException('ESP could not configure automatic updates.');
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
 begin
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ' +
+    AddQuotes(ExpandConstant('{app}\ESP-Update.ps1')) + ' -Disable', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  if not Result then begin
+    MsgBox('ESP could not remove its update task. Wait for any update to finish and retry.', mbError, MB_OK);
+    exit;
+  end;
   Result := Exec(ExpandConstant('{app}\esp-agent.exe'), '--remove-service', '', SW_HIDE,
     ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   if not Result then

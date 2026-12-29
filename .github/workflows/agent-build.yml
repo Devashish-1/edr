@@ -73,6 +73,16 @@ jobs:
             if (Test-Path (Join-Path $agentDir 'esp-agent.state')) {
               throw 'Clean install created enrollment state without an administrator provisioning it.'
             }
+            if (Get-ScheduledTask -TaskName 'ESP Agent Updates' -ErrorAction SilentlyContinue) {
+              throw 'Default setup must not enable unattended updates.'
+            }
+            $updater = Join-Path $agentDir 'ESP-Update.ps1'
+            & $updater -Enable -PackageUrl 'https://packages.example.invalid/ESP-Setup-x64.exe' -PublisherSha256 ('A' * 64)
+            $task = Get-ScheduledTask -TaskName 'ESP Agent Updates'
+            if ($task.Principal.UserId -notin @('SYSTEM', 'S-1-5-18') -or
+                $task.Actions.Arguments -notmatch 'packages\.example\.invalid') {
+              throw 'ESP update task did not retain the configured channel.'
+            }
             $desktop = (Resolve-Path apps/endpoint-desktop/src-tauri/target/release/esp-endpoint-desktop.exe).Path
             $output = Join-Path $env:RUNNER_TEMP 'esp-local-status.json'
             $probe = Start-Process $desktop -ArgumentList '--check-local' -RedirectStandardOutput $output -Wait -PassThru
@@ -84,6 +94,9 @@ jobs:
             if (-not $uninstaller) { throw 'ESP uninstaller was not installed.' }
             $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
             if ($remove.ExitCode -ne 0) { throw "ESP uninstall exit: $($remove.ExitCode)" }
+          }
+          if (Get-ScheduledTask -TaskName 'ESP Agent Updates' -ErrorAction SilentlyContinue) {
+            throw 'Uninstall left the updater task behind.'
           }
           if ((Get-Service ESPAgent -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $agentDir 'esp-agent.exe'))) {
             throw 'Uninstall left the service or its executable behind.'
