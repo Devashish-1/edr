@@ -150,3 +150,22 @@ See the [Phase 1 audit](docs/PHASE_1_AUDIT_REPORT.md) and [Phase 2 traceability 
   recovery engines remain pending.
 - Verification: four isolated native collector tests passed on Windows, six API
   tests passed on a disposable PGlite database, and the web build passed.
+
+## Batch 06 checkpoint: Windows network interface snapshots
+
+- Feature 27: the Windows agent uses [GetIfTable2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2)
+  to read up to 64 logical and physical interface records. Reports include
+  alias, index, operational state, MTU and cumulative receive/transmit bytes.
+  The collector releases the Windows buffer and does not collect MAC addresses,
+  packet payloads or DNS queries.
+- Interface data rides the existing authenticated audit heartbeat and persists
+  with the endpoint's latest snapshot in PostgreSQL. The dashboard shows the
+  report under Devices → Network interfaces. The full unsigned 64-bit byte
+  counts remain exact through the API and browser. No migration is needed.
+- An isolated native Windows test read actual interfaces; six API tests passed
+  against disposable PGlite, including persistence of the maximum counter and
+  rejection of overflow. The web production build passed.
+- This checkpoint is read-only and periodic. Historical bandwidth, interface
+  change events, offline snapshot buffering, full service/VM acceptance, and
+  firewall rule management, IDS/IPS enforcement and DNS security remain open.
+  Deploy the updated API before upgrading agents that send this field.

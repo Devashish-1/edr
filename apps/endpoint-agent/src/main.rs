@@ -7,6 +7,7 @@ mod audit;
 mod eventlog;
 mod file_detection;
 mod health;
+mod interfaces;
 mod network;
 mod process_inventory;
 mod protection;

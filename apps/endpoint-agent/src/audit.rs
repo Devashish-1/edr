@@ -31,6 +31,8 @@ pub struct MachineAudit {
     pub software_changes: Option<Vec<SoftwareChange>>,
     keyboard_devices: Option<u32>,
     usb_device_nodes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_interfaces: Option<crate::interfaces::InterfaceSnapshot>,
     sources: Vec<AuditSource>,
 }
 
@@ -49,6 +51,7 @@ fn software_history_keeps_baseline_and_ignores_partial_samples(
         software_changes: None,
         keyboard_devices: None,
         usb_device_nodes: None,
+        network_interfaces: None,
         sources: Vec::new(),
     };
     spool.track_software(&mut audit)?;
@@ -266,6 +269,7 @@ mod native {
             software_changes: None,
             keyboard_devices: keyboard_devices(),
             usb_device_nodes: usb_ids().map(|ids| ids.len() as u32),
+            network_interfaces: crate::interfaces::collect().ok(),
             sources: timeline(),
         }
     }

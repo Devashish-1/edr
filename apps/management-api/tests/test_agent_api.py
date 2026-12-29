@@ -169,6 +169,13 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
                 "action": "installed", "software": {"name": "Test package", "version": "1"},
                 "observed_at": int(datetime.now(UTC).timestamp()),
             }],
+            "network_interfaces": {
+                "interfaces": [
+                    {"index": 3, "alias": "Test interface", "status": "up", "mtu": 1500,
+                     "received_bytes": "18446744073709551615", "sent_bytes": "42"},
+                ],
+                "truncated": False,
+            },
             "process_inventory": {
                 "processes": [
                     {"pid": 10, "name": "parent.exe", "started_at": "2026-01-01T00:00:00Z", "parent_pid": None},
@@ -230,6 +237,14 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         snapshot = client.get(audit_route, headers=viewer_headers)
         assert snapshot.status_code == 200
         assert snapshot.json()["audit"] == machine_audit
+        counters = machine_audit["network_interfaces"]
+        invalid_counters = {
+            **counters,
+            "interfaces": [{**counters["interfaces"][0], "received_bytes": "18446744073709551616"}],
+        }
+        assert client.post("/api/v1/agent/heartbeat", headers=auth, json={
+            **heartbeat, "machine_audit": {**machine_audit, "network_interfaces": invalid_counters},
+        }).status_code == 422
         inventory = machine_audit["process_inventory"]
         invalid_inventory = {
             **inventory,

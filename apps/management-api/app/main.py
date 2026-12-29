@@ -110,11 +110,37 @@ class ProcessInventory(BaseModel):
         return self
 
 
+InterfaceCounter = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,19})$")]
+
+
+class NetworkInterface(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
+    alias: Annotated[str, StringConstraints(max_length=257)]
+    status: Literal["up", "down", "other"]
+    mtu: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
+    received_bytes: InterfaceCounter
+    sent_bytes: InterfaceCounter
+
+    @model_validator(mode="after")
+    def validate_counter_range(self):
+        if max(int(self.received_bytes), int(self.sent_bytes)) > 2**64 - 1:
+            raise ValueError("Interface counters must fit in unsigned 64 bits")
+        return self
+
+
+class NetworkInterfaceSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    interfaces: Annotated[list[NetworkInterface], Field(max_length=64)]
+    truncated: bool
+
+
 class MachineAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     software: Annotated[list[InstalledSoftware], Field(max_length=256)] | None
     software_truncated: bool
     process_inventory: ProcessInventory | None = None
+    network_interfaces: NetworkInterfaceSnapshot | None = None
     software_changes: Annotated[list[SoftwareChange], Field(max_length=128)] | None = None
     keyboard_devices: Annotated[int, Field(strict=True, ge=0, le=2048)] | None
     usb_device_nodes: Annotated[int, Field(strict=True, ge=0, le=131072)] | None

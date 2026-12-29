@@ -61,6 +61,10 @@ type AuditSnapshot = {
     software: { name: string; version: string }[] | null;
     software_truncated: boolean;
     software_changes?: { action: "installed" | "uninstalled"; software: { name: string; version: string }; observed_at: number }[] | null;
+    network_interfaces?: {
+      truncated: boolean;
+      interfaces: { index: number; alias: string; status: string; mtu: number; received_bytes: string; sent_bytes: string }[];
+    } | null;
     process_inventory?: {
       processes: { pid: number; name: string; started_at: string | null; parent_pid: number | null }[];
       truncated: boolean;
@@ -92,6 +96,7 @@ type Observation = {
 const categories = {
   overview: "Overview",
   network: "Network and ports",
+  interfaces: "Network interfaces",
   detections: "Network detections",
   ssh: "SSH port observations",
   events: "Windows events",
@@ -433,6 +438,22 @@ function AuditDetails({ token, endpoint, category, isAdmin }: { token: string; e
   if (!snapshot.data) return <p>No audit snapshot received. This device may be running an older agent.</p>;
   const { audit, reported_at } = snapshot.data;
   const reported = <small>Snapshot received {date(reported_at)}</small>;
+  if (category === "interfaces") {
+    const snapshot = audit.network_interfaces;
+    if (!snapshot) return <p>No interface snapshot available. The agent may be older or Windows could not read the interface table.</p>;
+    return <>
+      <p className="muted">Cumulative Windows interface counters. These are not transfer rates and may reset when an interface restarts.</p>
+      {reported}
+      {snapshot.truncated && <p>Snapshot limited to 64 interfaces.</p>}
+      {!snapshot.interfaces.length ? <p>No interfaces reported.</p> : <div className="table-wrap"><table>
+        <thead><tr><th>Interface</th><th>Index</th><th>Status</th><th>MTU (bytes)</th><th>Received (bytes)</th><th>Sent (bytes)</th></tr></thead>
+        <tbody>{snapshot.interfaces.map((item, index) => <tr key={`${item.index}:${index}`}>
+          <td>{item.alias || "Unnamed"}</td><td>{item.index}</td><td>{item.status}</td><td>{item.mtu}</td>
+          <td>{BigInt(item.received_bytes).toLocaleString()}</td><td>{BigInt(item.sent_bytes).toLocaleString()}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </>;
+  }
   if (category === "processes") {
     const inventory = audit.process_inventory;
     if (!inventory) return <p>No process inventory available. The agent may be older or Windows could not read the snapshot.</p>;
