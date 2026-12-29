@@ -557,6 +557,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     def endpoints(
         response: Response,
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+        status: Literal["online", "offline", "never seen", "revoked"] | None = None,
         q: Annotated[str, Query(max_length=253)] = "",
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
         offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
@@ -570,10 +571,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                     health.payload AS machine_health, health.received_at AS machine_health_reported_at,
                     scans.payload AS file_scan,
                     protection.payload AS protection, protection.received_at AS protection_reported_at,
-                    CASE WHEN e.revoked_at IS NOT NULL THEN 'revoked'
-                         WHEN h.received_at IS NULL THEN 'never seen'
-                         WHEN h.received_at >= now() - interval '3 minutes' THEN 'online'
-                         ELSE 'offline' END AS status
+                    availability.status
                 FROM endpoints e LEFT JOIN endpoint_heartbeats h
                   ON h.organization_id = e.organization_id AND h.endpoint_id = e.id
                 LEFT JOIN public.endpoint_events logs
@@ -591,12 +589,19 @@ def create_app(database_url: str | None = None) -> FastAPI:
                   ON (protection.organization_id, protection.endpoint_id) = (e.organization_id, e.id)
                  AND protection.event_id = '00000000-0000-0000-0000-000000000004'::uuid
                  AND protection.event_type = 'windows_protection_status'
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN e.revoked_at IS NOT NULL THEN 'revoked'
+                                WHEN h.received_at IS NULL THEN 'never seen'
+                                WHEN h.received_at >= now() - interval '3 minutes' THEN 'online'
+                                ELSE 'offline' END AS status
+                ) availability
                 WHERE e.organization_id = :tenant
+                  AND (:status = '' OR availability.status = :status)
                   AND (:search = '' OR strpos(lower(e.hostname), :search) > 0
                                       OR strpos(e.id::text, :search) > 0)
                 ORDER BY e.enrolled_at DESC, e.id
                 LIMIT :limit OFFSET :offset
-            """), {"tenant": tenant, "search": q.strip().lower(), "limit": limit, "offset": offset}).mappings()]
+            """), {"tenant": tenant, "status": status or "", "search": q.strip().lower(), "limit": limit, "offset": offset}).mappings()]
 
     @app.get("/api/v1/endpoints/{endpoint_id}/audit", response_model=MachineAuditSnapshot | None)
     def endpoint_audit(

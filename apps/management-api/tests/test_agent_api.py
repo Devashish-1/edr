@@ -203,6 +203,11 @@ def test_enrollment_heartbeat_and_revocation(monkeypatch):
         assert client.get(f"/api/v1/endpoints/{uuid4()}/audit", headers=viewer_headers).json() is None
         assert len(client.get("/api/v1/endpoints?q=TEST-HOST&limit=1", headers=viewer_headers).json()) == 1
         assert client.get("/api/v1/endpoints?q=missing", headers=viewer_headers).json() == []
+        filtered = client.get("/api/v1/endpoints", params={"status": "online", "q": "TEST-HOST"}, headers=viewer_headers)
+        assert filtered.status_code == 200
+        assert [row["endpoint_id"] for row in filtered.json()] == [str(device)]
+        assert client.get("/api/v1/endpoints?status=offline", headers=viewer_headers).json() == []
+        assert client.get("/api/v1/endpoints?status=unknown", headers=viewer_headers).status_code == 422
         assert client.get("/api/v1/endpoints?offset=1", headers=viewer_headers).json() == []
         assert client.get("/api/v1/endpoints?limit=101", headers=viewer_headers).status_code == 422
         network_url = "/api/v1/agent/network-observations"

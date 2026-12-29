@@ -18,6 +18,7 @@ function resolveApiOrigin(value: string | undefined): string | null {
 
 const apiOrigin = resolveApiOrigin(import.meta.env.VITE_ESP_API_ORIGIN?.trim());
 const pageSize = 25;
+const maxFleetPage = 100_000 / pageSize;
 
 type Endpoint = {
   endpoint_id: string;
@@ -535,13 +536,16 @@ function Detail({ token, endpoint, category, onCategory, isAdmin }: { token: str
 }
 
 function Fleet({ token, isAdmin }: { token: string; isAdmin: boolean }) {
-  const [draft, setDraft] = useState("");
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
+  const location = useLocation();
+  const filters = new URLSearchParams(location.search);
+  const search = filters.get("q") ?? "";
+  const status = filters.get("status") ?? "";
+  const page = Math.min(maxFleetPage, Math.max(0, Number.parseInt(filters.get("page") ?? "", 10) || 0));
   const { view, deviceId } = useParams();
   const navigate = useNavigate();
   const category: Category = view && Object.hasOwn(categories, view) ? view as Category : "overview";
   const query = new URLSearchParams({ q: search, limit: String(pageSize + 1), offset: String(page * pageSize) });
+  if (endpointStatuses.some(([value]) => value === status)) query.set("status", status);
   const result = useResource<Endpoint[]>(token, "/api/v1/endpoints?" + query);
   const items = result?.data;
   const visible = items?.slice(0, pageSize);
@@ -549,39 +553,56 @@ function Fleet({ token, isAdmin }: { token: string; isAdmin: boolean }) {
   const direct = useResource<Endpoint[]>(token, deviceId && !listed
     ? "/api/v1/endpoints?" + new URLSearchParams({ q: deviceId, limit: "1" }) : null);
   const device = deviceId ? listed ?? direct?.data?.find((item) => item.endpoint_id === deviceId) : visible?.[0];
-  function searchDevices(event: FormEvent) {
+  function searchDevices(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSearch(draft.trim());
-    setPage(0);
-    navigate("/endpoints/" + category);
+    const form = new FormData(event.currentTarget);
+    const next = new URLSearchParams();
+    const hostname = String(form.get("q") ?? "").trim();
+    const availability = String(form.get("status") ?? "");
+    if (hostname) next.set("q", hostname);
+    if (availability) next.set("status", availability);
+    navigate({ pathname: "/endpoints/" + category, search: next.toString() });
   }
   return <div className="fleet">
     <aside className="panel devices">
       <h2>Devices</h2>
-      <form className="search" onSubmit={searchDevices}>
+      <form key={search + ":" + status} className="search" onSubmit={searchDevices}>
         <label htmlFor="device-search">Find a device</label>
-        <div><input id="device-search" type="search" maxLength={253} placeholder="Hostname or endpoint ID" value={draft}
-          onChange={(event) => setDraft(event.target.value)} /><button type="submit">Search</button></div>
+        <input id="device-search" name="q" type="search" maxLength={253} placeholder="Hostname or endpoint ID" defaultValue={search} />
+        <label htmlFor="device-status">Availability</label>
+        <select id="device-status" name="status" defaultValue={status}>
+          <option value="">All statuses</option>
+          {endpointStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <button type="submit">Apply filters</button>
       </form>
       {!result && <p role="status">Loading devices…</p>}
       {result?.error && <p role="alert">{result.error}</p>}
       {visible?.length === 0 && <p>No matching devices.</p>}
       <ul className="device-list">{visible?.map((item) => <li key={item.endpoint_id}>
         <button type="button" className="device" aria-pressed={device?.endpoint_id === item.endpoint_id}
-          onClick={() => navigate("/endpoints/" + category + "/" + item.endpoint_id)}>
+          onClick={() => navigate({ pathname: "/endpoints/" + category + "/" + item.endpoint_id, search: location.search })}>
           <span><strong>{item.hostname}</strong><small className="identifier">{item.endpoint_id}</small></span>
           <span className={"status " + item.status}>{item.status}</span>
         </button>
       </li>)}</ul>
-      <Pager page={page} onChange={(next) => { setPage(next); navigate("/endpoints/" + category); }} hasNext={(items?.length ?? 0) > pageSize} />
+      <Pager page={page} onChange={(next) => {
+        if (next) filters.set("page", String(next));
+        else filters.delete("page");
+        navigate({ pathname: "/endpoints/" + category, search: filters.toString() });
+      }} hasNext={page < maxFleetPage && (items?.length ?? 0) > pageSize} />
     </aside>
     {device && <Detail key={device.endpoint_id} token={token} endpoint={device} category={category} isAdmin={isAdmin}
-      onCategory={(next) => navigate("/endpoints/" + next + "/" + device.endpoint_id)} />}
+      onCategory={(next) => navigate({ pathname: "/endpoints/" + next + "/" + device.endpoint_id, search: location.search })} />}
     {deviceId && !device && <p role={direct?.error ? "alert" : "status"}>
       {direct?.error || (direct?.data ? "Endpoint not found." : "Loading endpoint…")}
     </p>}
   </div>;
 }
+
+const endpointStatuses = [
+  ["online", "Online"], ["offline", "Offline"], ["never seen", "Never reported"], ["revoked", "Revoked"],
+] as const;
 
 const metrics = [
   ["enrolled", "Enrolled"], ["online", "Online"], ["offline", "Offline"],
@@ -606,7 +627,7 @@ function Overview({ token }: { token: string }) {
     </header>
     {summary?.error && <p role="alert">{summary.error}</p>}
     <dl className="fleet-stats" aria-busy={!summary}>{metrics.map(([key, label]) => <div className="panel stat-card" key={key}>
-      <dt>{label}</dt><dd>{totals?.[key].toLocaleString() ?? "—"}</dd>
+      <dt><Link to={key === "enrolled" ? "/endpoints" : "/endpoints?" + new URLSearchParams({ status: key === "never_seen" ? "never seen" : key })}>{label}</Link></dt><dd>{totals?.[key].toLocaleString() ?? "—"}</dd>
     </div>)}</dl>
     <div className="overview-grid">
       <section className="panel availability"><h2>Endpoint availability</h2>

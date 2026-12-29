@@ -21,8 +21,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .fleet { display: grid; grid-template-columns: minmax(16rem, 23rem) minmax(0, 1fr); align-items: start; gap: 1rem; }
 .panel { background: #111c2d; border: 1px solid #293d58; border-radius: .7rem; padding: 1rem; min-width: 0; }
 .search { margin: 1rem 0 .75rem; }
-.search div { display: flex; gap: .4rem; }
-.search input { flex: 1; width: 0; }
+.search { display: grid; gap: .4rem; }
+.search input, .search select { width: 100%; min-width: 0; }
 .device-list { margin: 0; padding: 0; list-style: none; display: grid; gap: .35rem; }
 .device { width: 100%; display: flex; text-align: left; justify-content: space-between; align-items: start; gap: .4rem; background: #101a29; color: inherit; border-color: #314966; }
 .device[aria-pressed=true] { background: #19314c; border-color: #81baff; }
